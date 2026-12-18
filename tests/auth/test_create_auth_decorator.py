@@ -7,8 +7,10 @@ and JWT authentication strategies.
 
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import pytest
+from django.conf import settings
 from django.contrib.sessions.backends.cache import SessionStore
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from wristband.python_jwt import JwtValidationResult
@@ -30,6 +32,7 @@ def auth_config():
         client_id="test_client",
         client_secret="test_secret_at_least_32_characters_long_for_encryption",
         wristband_application_vanity_domain="app.wristband.dev",
+        application_authorization_requests_enabled=False,
         login_url="https://app.wristband.dev/login",
         redirect_uri="https://example.com/callback",
         auto_configure_enabled=False,
@@ -56,8 +59,13 @@ def mock_request():
     session.modified = False
 
     request.session = session
+    # The session cookie the browser sends for this session
+    request.COOKIES = {settings.SESSION_COOKIE_NAME: "encrypted_session"}
     request.headers = {}
     request.GET = {}
+    request.build_absolute_uri.side_effect = lambda location=None: urljoin(
+        "http://testserver/dashboard", location if location is not None else "/dashboard"
+    )
     return request
 
 
@@ -178,7 +186,25 @@ class TestCreateAuthDecoratorSessionAuth:
         response = decorated_view(mock_request)
 
         assert response.status_code == 302
-        assert response.url == "https://app.wristband.dev/login"
+        assert response.url == "http://testserver/login?return_url=http%3A%2F%2Ftestserver%2Fdashboard"
+
+    def test_decorator_redirect_keeps_request_host_and_full_return_url(self, wristband_auth, mock_request, mock_view):
+        """Test the redirect stays on the request's host and carries the full requested URL, query included."""
+        mock_request.session["is_authenticated"] = False
+        requested_url = "https://tenant-a.example.com/reports/?tab=usage&page=2"
+        mock_request.build_absolute_uri.side_effect = lambda location=None: urljoin(
+            requested_url, location if location is not None else requested_url
+        )
+
+        decorator = wristband_auth.create_auth_decorator(
+            strategies=[AuthStrategy.SESSION], on_unauthenticated=UnauthenticatedBehavior.REDIRECT
+        )
+        response = decorator(mock_view)(mock_request)
+
+        assert response.status_code == 302
+        location = urlsplit(response.url)
+        assert f"{location.scheme}://{location.netloc}{location.path}" == "https://tenant-a.example.com/login"
+        assert parse_qs(location.query) == {"return_url": [requested_url]}
 
     def test_decorator_refreshes_expired_token(self, wristband_auth, mock_request, mock_view):
         """Test decorator refreshes expired access token."""
@@ -348,8 +374,8 @@ class TestCreateAuthDecoratorJWTAuth:
 class TestCreateAuthDecoratorMultipleStrategies:
     """Test decorator with multiple authentication strategies."""
 
-    def test_decorator_tries_session_then_jwt(self, wristband_auth, mock_request, mock_view):
-        """Test decorator tries session auth first, then JWT."""
+    def test_decorator_rejects_failed_session_without_trying_jwt(self, wristband_auth, mock_request, mock_view):
+        """A session cookie that fails rejects the request, even with a valid JWT for a later strategy."""
         mock_request.session["is_authenticated"] = False
         mock_request.headers = {"Authorization": "Bearer valid_jwt"}
 
@@ -369,7 +395,8 @@ class TestCreateAuthDecoratorMultipleStrategies:
 
             response = decorated_view(mock_request)
 
-            assert response.status_code == 200
+            assert response.status_code == 401
+            mock_validator.validate.assert_not_called()
 
     def test_decorator_succeeds_on_first_strategy(self, wristband_auth, mock_request, mock_view):
         """Test decorator succeeds on first valid strategy."""

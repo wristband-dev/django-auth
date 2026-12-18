@@ -18,6 +18,10 @@ class AuthConfig:
     Represents the configuration for Wristband authentication.
 
     Attributes:
+        application_authorization_requests_enabled: Flag indicating whether application-level authorization requests
+            are enabled. Defaults to True. If True, for login and logout scenarios where neither a tenant name nor a
+            tenant custom domain can be resolved, the user is redirected to the Wristband Authorize Endpoint using the
+            application vanity domain to initiate an app-level authorization request. This field is auto-configurable.
         auto_configure_enabled: Flag that tells the SDK to automatically set some of the SDK configuration values by
             calling to Wristband's SDK Auto-Configuration Endpoint. Any manually provided configurations will take
             precedence over the configs returned from the endpoint. Auto-configure is enabled by default. When disabled,
@@ -27,8 +31,11 @@ class AuthConfig:
         login_state_secret: A secret (32 or more characters in length) used for encryption and decryption of login state
             cookies. If not provided, it will default to using the client secret. For enhanced security, it is
             recommended to provide a value that is unique from the client secret.
-        login_url: The URL for initiating the login request.
-        redirect_uri: The redirect URI for callback after authentication.
+        login_url: The URL for initiating the login request. If using tenant subdomains, it must contain the
+            `{tenant_name}` placeholder exactly once, as the leftmost part of the hostname. The SDK determines your
+            application's root domain for parsing tenant subdomains by removing the `{tenant_name}` subdomain.
+        redirect_uri: The redirect URI for callback after authentication. If using tenant subdomains, it must contain
+            the `{tenant_name}` placeholder exactly once, as the leftmost part of the hostname.
         wristband_application_vanity_domain: The vanity domain of the Wristband application.
         custom_application_login_page_url: Custom application login (tenant discovery) page URL
             if you are self-hosting the application login/tenant discovery UI.
@@ -37,8 +44,6 @@ class AuthConfig:
             development (if necessary).
         is_application_custom_domain_active: Indicates whether an application-level custom domain
             is active in your Wristband application.
-        parse_tenant_from_root_domain: The root domain for your application from which to parse
-            out the tenant name. Indicates whether tenant subdomains are used for authentication.
         scopes: The scopes required for authentication.
         token_expiration_buffer: Buffer time (in seconds) to subtract from the access token’s expiration time.
             This causes the token to be treated as expired before its actual expiration, helping to avoid token
@@ -48,13 +53,13 @@ class AuthConfig:
     client_id: str
     client_secret: str
     wristband_application_vanity_domain: str
+    application_authorization_requests_enabled: Optional[bool] = None
     auto_configure_enabled: bool = True
     custom_application_login_page_url: Optional[str] = None
     dangerously_disable_secure_cookies: bool = False
     is_application_custom_domain_active: Optional[bool] = None
     login_state_secret: Optional[str] = None
     login_url: Optional[str] = None
-    parse_tenant_from_root_domain: Optional[str] = None
     redirect_uri: Optional[str] = None
     scopes: List[str] = field(default_factory=lambda: ["openid", "offline_access", "email"])
     token_expiration_buffer: int = 60
@@ -66,8 +71,12 @@ class SdkConfiguration:
     Represents the SDK configuration returned from Wristband's SDK Auto-Configuration Endpoint.
 
     Attributes:
+        application_authorization_requests_enabled: Flag indicating whether application-level authorization requests
+            are enabled for your Wristband application.
         custom_application_login_page_url: Custom application login (tenant discovery) page URL if you are
             self-hosting the application login/tenant discovery UI.
+        fallback_login_url: The login URL without the `{tenant_name}` subdomain, used when a tenant cannot be
+            resolved. Only applicable when application-level authorization requests are enabled.
         is_application_custom_domain_active: Indicates whether an application-level custom domain
             is active in your Wristband application.
         login_url: The URL for initiating the login request.
@@ -78,7 +87,9 @@ class SdkConfiguration:
     login_url: str
     is_application_custom_domain_active: bool
     redirect_uri: Optional[str] = None
+    application_authorization_requests_enabled: bool = True
     custom_application_login_page_url: Optional[str] = None
+    fallback_login_url: Optional[str] = None
     login_url_tenant_domain_suffix: Optional[str] = None
 
     @staticmethod
@@ -96,7 +107,9 @@ class SdkConfiguration:
             login_url=response["loginUrl"],
             redirect_uri=response.get("redirectUri"),
             is_application_custom_domain_active=response.get("isApplicationCustomDomainActive", False),
+            application_authorization_requests_enabled=response.get("applicationAuthorizationRequestsEnabled", True),
             custom_application_login_page_url=response.get("customApplicationLoginPageUrl"),
+            fallback_login_url=response.get("fallbackLoginUrl"),
             login_url_tenant_domain_suffix=response.get("loginUrlTenantDomainSuffix"),
         )
 
@@ -700,7 +713,14 @@ class CompletedCallbackResult:
     """Callback successfully completed with data for creating a session."""
 
     type: CallbackResultType = field(default=CallbackResultType.COMPLETED, init=False)
+    """Discriminator field indicating successful completion."""
     callback_data: CallbackData
+    """Data returned from successful callback processing, used to create user session."""
+    response: HttpResponse
+    """
+    The redirect response to the URL returned by the application's redirect URL resolver,
+    with the login state cookie already cleared.
+    """
 
 
 @dataclass
@@ -708,20 +728,23 @@ class RedirectRequiredCallbackResult:
     """Redirect is required, generally to a login route or page."""
 
     type: CallbackResultType = field(default=CallbackResultType.REDIRECT_REQUIRED, init=False)
-    redirect_url: str
+    """Discriminator field indicating redirect is required."""
     reason: CallbackFailureReason
+    """Specific reason why the callback failed and requires redirect."""
+    response: HttpResponse
+    """The redirect response to the Login Endpoint, with the login state cookie already cleared."""
 
 
 # Union type for the result
 CallbackResult = Union[CompletedCallbackResult, RedirectRequiredCallbackResult]
 """
-Represents the result of the callback execution after authentication. It can include the set of
-callback data necessary for creating an authenticated session in the event a redirect is not required.
+Represents the result of the callback execution after authentication.
 
-Attributes:
-    callback_data: The callback data received after authentication (COMPLETED only).
-    type: Enum representing the end result of callback execution.
-    redirect_url: The URL to redirect to (REDIRECT_REQUIRED only).
+The 'type' field is used to determine which variant:
+- CallbackResultType.COMPLETED: Callback succeeded, contains callback_data
+- CallbackResultType.REDIRECT_REQUIRED: Callback failed, contains reason
+
+Both variants always contain a redirect response with the login state cookie already cleared.
 """
 
 
@@ -905,8 +928,10 @@ class AuthStrategy(str, Enum):
     - JWT: Validates authentication using a Wristband JWT bearer token from the Authorization
            header. This is does not use sessions or refresh tokens.
 
-    Multiple strategies can be used together in a single decorator, tried in order
-    until one succeeds (e.g., try SESSION first, then fallback to JWT).
+    Multiple strategies can be used together in a single decorator, checked in order. A strategy
+    is skipped only when the request doesn't carry its credential (no session cookie for SESSION,
+    no Authorization header for JWT). The first strategy whose credential is present decides the
+    result: if it fails, the request is rejected without trying later strategies.
 
     Example:
         # Using strings (accepted for convenience)
@@ -944,7 +969,7 @@ class UnauthenticatedBehavior(str, Enum):
         @require_auth(on_unauthenticated=UnauthenticatedBehavior.JSON)
     """
 
-    REDIRECT = "redirect"  # Redirect to login URL
+    REDIRECT = "redirect"  # Redirect to the login URL path, with the requested URL as return_url
     JSON = "json"  # Return 401 JSON response
 
 
@@ -953,7 +978,7 @@ class JWTAuthConfig:
     """Configuration for JWT bearer token authentication."""
 
     jwks_cache_max_size: int = 20
-    jwks_cache_ttl: Optional[int] = None  # None = infinite TTL
+    jwks_cache_ttl: Optional[int] = None  # In milliseconds. None = infinite TTL
 
 
 @dataclass

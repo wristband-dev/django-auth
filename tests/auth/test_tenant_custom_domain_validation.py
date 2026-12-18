@@ -3,7 +3,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.test import RequestFactory
 
-from tests.utilities import assert_redirect_no_cache, test_login_state_secret
+from tests.utilities import assert_redirect_no_cache, resolve_test_redirect_url, test_login_state_secret
 from wristband.django_auth.auth import WristbandAuth
 from wristband.django_auth.models import AuthConfig, LogoutConfig, RedirectRequiredCallbackResult
 
@@ -28,6 +28,7 @@ def _auth_config() -> AuthConfig:
         login_url="https://auth.example.com/login",
         redirect_uri="https://app.example.com/callback",
         wristband_application_vanity_domain="auth.example.com",
+        application_authorization_requests_enabled=False,
         auto_configure_enabled=False,
     )
 
@@ -106,12 +107,12 @@ class TestCallbackTenantCustomDomainValidation:
         with patch.object(
             self.wristband_auth._wristband_api, "validate_tenant_custom_domain", return_value=True
         ) as mock_validate:
-            result = self.wristband_auth.callback(request)
+            result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         mock_validate.assert_called_once_with("tenant.custom.com")
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert (
-            result.redirect_url
+            result.response["Location"]
             == "https://auth.example.com/login?tenant_name=tenant1&tenant_custom_domain=tenant.custom.com"
         )
 
@@ -125,12 +126,12 @@ class TestCallbackTenantCustomDomainValidation:
         with patch.object(
             self.wristband_auth._wristband_api, "validate_tenant_custom_domain", return_value=False
         ) as mock_validate:
-            result = self.wristband_auth.callback(request)
+            result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         mock_validate.assert_called_once_with("bogus.custom.com")
         assert isinstance(result, RedirectRequiredCallbackResult)
         # No tenant_custom_domain query param appended since it was invalid.
-        assert result.redirect_url == "https://auth.example.com/login?tenant_name=tenant1"
+        assert result.response["Location"] == "https://auth.example.com/login?tenant_name=tenant1"
 
 
 class TestLogoutTenantCustomDomainValidation:

@@ -1,5 +1,9 @@
+import base64
+import time
+from unittest.mock import patch
+
 import pytest
-from cryptography.fernet import InvalidToken
+from cryptography.fernet import Fernet, InvalidToken
 
 from wristband.django_auth.data_encryptor import DataEncryptor
 
@@ -63,13 +67,46 @@ def test_exactly_32_char_secret():
     assert decrypted == data
 
 
-def test_long_secret_truncated():
-    """Test that secrets longer than 32 chars are properly truncated."""
+def test_long_secret_roundtrip():
+    """Test that secrets longer than 32 chars work correctly."""
     enc = DataEncryptor(LONG_SECRET)
     data = {"test": "value"}
     encrypted = enc.encrypt(data)
     decrypted = enc.decrypt(encrypted)
     assert decrypted == data
+
+
+def test_characters_past_32_change_the_key():
+    """Test that the whole secret is used, so secrets that only differ after 32 characters are different keys."""
+    enc1 = DataEncryptor("a" * 32 + "first")
+    enc2 = DataEncryptor("a" * 32 + "second")
+
+    with pytest.raises(InvalidToken):
+        enc2.decrypt(enc1.encrypt({"user_id": "123"}))
+
+
+def test_key_is_derived_with_hkdf_sha256():
+    """Test the Fernet key is derived from the whole secret with HKDF-SHA256 and the django-auth salt."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    secret = "my-very-long-session-secret-that-is-over-32-characters"
+    expected = base64.urlsafe_b64encode(
+        HKDF(algorithm=hashes.SHA256(), length=32, salt=b"wristband-django-auth-v1", info=b"fernet-key").derive(
+            secret.encode("utf-8")
+        )
+    )
+
+    assert DataEncryptor(secret)._derive_fernet_key(secret) == expected
+
+
+def test_data_encrypted_with_truncated_key_cannot_be_decrypted():
+    """Test that cookies encrypted before the upgrade (key = first 32 bytes of the secret) no longer decrypt."""
+    old_key = base64.urlsafe_b64encode(LONG_SECRET.encode("utf-8")[:32])
+    old_encrypted = Fernet(old_key).encrypt(b'{"user_id": "123"}').decode()
+
+    with pytest.raises(InvalidToken):
+        DataEncryptor(LONG_SECRET).decrypt(old_encrypted)
 
 
 def test_different_keys_cannot_decrypt():
@@ -311,3 +348,17 @@ def test_encrypt_deeply_nested_data():
     assert decrypted == data
     assert decrypted["level1"]["level2"]["level3"]["level4"]["level5"]["deep_value"] == "found me!"
     assert decrypted["another_branch"]["nested"][1]["subitems"][0]["x"] == "y"
+
+
+def test_decrypt_with_ttl_accepts_recent_data():
+    encryptor = DataEncryptor(SECRET)
+    encrypted = encryptor.encrypt({"key": "value"})
+    assert encryptor.decrypt(encrypted, ttl=3600) == {"key": "value"}
+
+
+def test_decrypt_with_ttl_rejects_expired_data():
+    encryptor = DataEncryptor(SECRET)
+    encrypted = encryptor.encrypt({"key": "value"})
+    with patch("time.time", return_value=time.time() + 3600 + 61):
+        with pytest.raises(InvalidToken):
+            encryptor.decrypt(encrypted, ttl=3600)

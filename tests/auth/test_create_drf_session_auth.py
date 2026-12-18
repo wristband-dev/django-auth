@@ -13,6 +13,7 @@ from django.contrib.sessions.middleware import SessionMiddleware
 from django.http import HttpResponse
 from django.test import RequestFactory
 from rest_framework.authentication import BaseAuthentication
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -28,6 +29,7 @@ def auth_config():
         client_secret="test_secret_at_least_32_characters_long_for_encryption",
         login_state_secret="login_state_secret_32_chars_minimum_required_length",
         wristband_application_vanity_domain="app.wristband.dev",
+        application_authorization_requests_enabled=False,
         login_url="https://app.wristband.dev/login",
         redirect_uri="https://example.com/callback",
         auto_configure_enabled=False,
@@ -72,6 +74,8 @@ def mock_request():
     request.session["tenant_name"] = "acme"
     request.session.save()
 
+    # The session cookie the browser sends for this session
+    request.COOKIES[settings.SESSION_COOKIE_NAME] = request.session.session_key
     return request
 
 
@@ -122,28 +126,26 @@ class TestDrfSessionAuthAuthenticate:
         assert auth is None  # Session auth returns None for auth
 
     def test_authenticate_with_invalid_session(self, wristband_auth, mock_request):
-        """Test authenticate returns None with invalid session."""
+        """Test authenticate raises AuthenticationFailed when the session cookie's session isn't authenticated."""
         mock_request.session["is_authenticated"] = False
         mock_request.session.save()
 
         WristbandSessionAuth = wristband_auth.create_drf_session_auth()
         auth_instance = WristbandSessionAuth()
 
-        result = auth_instance.authenticate(mock_request)
-
-        assert result is None
+        with pytest.raises(AuthenticationFailed):
+            auth_instance.authenticate(mock_request)
 
     def test_authenticate_with_missing_session(self, wristband_auth, mock_request):
-        """Test authenticate returns None with missing session data."""
+        """Test authenticate raises AuthenticationFailed when the session cookie's session has no data."""
         mock_request.session.clear()
         mock_request.session.save()
 
         WristbandSessionAuth = wristband_auth.create_drf_session_auth()
         auth_instance = WristbandSessionAuth()
 
-        result = auth_instance.authenticate(mock_request)
-
-        assert result is None
+        with pytest.raises(AuthenticationFailed):
+            auth_instance.authenticate(mock_request)
 
     def test_authenticate_refreshes_expired_token(self, wristband_auth, mock_request):
         """Test authenticate refreshes expired access token."""
@@ -169,8 +171,8 @@ class TestDrfSessionAuthAuthenticate:
             assert mock_request.session["access_token"] == "new_token"
             mock_refresh.assert_called_once()
 
-    def test_authenticate_returns_none_on_refresh_failure(self, wristband_auth, mock_request):
-        """Test authenticate returns None when token refresh fails."""
+    def test_authenticate_raises_on_refresh_failure(self, wristband_auth, mock_request):
+        """Test authenticate raises AuthenticationFailed when token refresh fails."""
         mock_request.session["expires_at"] = 1000000000  # Expired
         mock_request.session["refresh_token"] = "refresh_123"
         mock_request.session.save()
@@ -181,9 +183,8 @@ class TestDrfSessionAuthAuthenticate:
             WristbandSessionAuth = wristband_auth.create_drf_session_auth()
             auth_instance = WristbandSessionAuth()
 
-            result = auth_instance.authenticate(mock_request)
-
-            assert result is None
+            with pytest.raises(AuthenticationFailed):
+                auth_instance.authenticate(mock_request)
 
     def test_authenticate_marks_session_modified(self, wristband_auth, mock_request):
         """Test authenticate marks session as modified for rolling sessions."""
@@ -377,8 +378,8 @@ class TestDrfSessionAuthEdgeCases:
         mock_request.session.save()
 
         # Second request should fail
-        result2 = auth_instance.authenticate(mock_request)
-        assert result2 is None
+        with pytest.raises(AuthenticationFailed):
+            auth_instance.authenticate(mock_request)
 
     def test_auth_instance_can_be_reused(self, wristband_auth, mock_request):
         """Test auth instance can be reused for multiple requests."""

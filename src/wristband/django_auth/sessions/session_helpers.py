@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, TypedDict
 
 from django.contrib.sessions.backends.base import SessionBase
 from django.http import HttpRequest
+from django.middleware.csrf import rotate_token
 
 from ..models import CallbackData, SessionResponse, TokenResponse
 
@@ -47,8 +48,10 @@ def session_from_callback(
     """
     Populate Django session from Wristband callback data.
 
-    Automatically extracts core user and tenant info from callback data and
-    stores it in the session. Optionally merges custom fields.
+    Replaces any existing session data, then stores the core user and tenant info
+    from the callback data. Optionally merges custom fields. Like Django's own login(),
+    it gives the session a new ID (blocking session fixation for database and cache
+    session stores) and issues a new CSRF token.
 
     Args:
         request: Django HttpRequest with session middleware enabled.
@@ -96,8 +99,13 @@ def session_from_callback(
     if not callback_data.user_info:
         raise ValueError("callback_data.user_info is required")
 
-    # Build base session data from callback
+    # Start from an empty session so no fields from an earlier login survive. Unlike clear(), flush() also gives the
+    # session a new ID, as Django's login() does. Then issue a new CSRF token for the new session.
     session: SessionBase = request.session
+    session.flush()
+    rotate_token(request)
+
+    # Build base session data from callback
     session["is_authenticated"] = True
     session["access_token"] = callback_data.access_token
     session["expires_at"] = callback_data.expires_at
@@ -146,10 +154,8 @@ def get_session_response(request: HttpRequest, metadata: Optional[Dict[str, Any]
         @require_auth
         def session_endpoint(request):
             response_data = get_session_response(request.session, metadata={'foo': 'bar'})
-            response = JsonResponse(response_data)
-            response['Cache-Control'] = 'no-store'
-            response['Pragma'] = 'no-cache'
-            return response
+            # WristbandSessionMiddleware adds the no-cache headers, since @require_auth saves the session.
+            return JsonResponse(response_data)
 
     Response format:
         {
@@ -200,10 +206,8 @@ def get_token_response(request: HttpRequest) -> TokenResponse:
         @require_auth
         def token_endpoint(request):
             response_data = get_token_response(request.session)
-            response = JsonResponse(response_data)
-            response['Cache-Control'] = 'no-store'
-            response['Pragma'] = 'no-cache'
-            return response
+            # WristbandSessionMiddleware adds the no-cache headers, since @require_auth saves the session.
+            return JsonResponse(response_data)
 
     Response format:
         {

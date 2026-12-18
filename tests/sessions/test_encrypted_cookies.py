@@ -1,5 +1,8 @@
+from unittest.mock import patch
+
 import pytest
 from django.conf import settings
+from django.test import override_settings
 
 from wristband.django_auth.sessions.backends.encrypted_cookies import SessionStore
 
@@ -132,3 +135,51 @@ class TestEncryptedCookieSession:
         # Verify can load
         loaded = SessionStore(session_key=session_store.session_key)
         assert loaded["key"] == "value"
+
+
+class TestEncryptedCookieSessionExpiry:
+    """Session cookies older than the session max age (SESSION_COOKIE_AGE) are rejected on the server."""
+
+    def _saved_session_key(self) -> str:
+        session_store = SessionStore()
+        session_store.create()
+        session_store["user_id"] = "test_user"
+        session_store.save()
+        assert session_store.session_key is not None
+        return session_store.session_key
+
+    @override_settings(SESSION_COOKIE_AGE=3600)
+    def test_session_within_max_age_loads(self):
+        with patch("time.time", return_value=1_000_000.0):
+            session_key = self._saved_session_key()
+
+        with patch("time.time", return_value=1_000_000.0 + 3599):
+            loaded_session = SessionStore(session_key=session_key)
+            assert loaded_session["user_id"] == "test_user"
+            assert loaded_session.exists(session_key)
+
+    @override_settings(SESSION_COOKIE_AGE=3600)
+    def test_session_older_than_max_age_is_rejected(self):
+        with patch("time.time", return_value=1_000_000.0):
+            session_key = self._saved_session_key()
+
+        with patch("time.time", return_value=1_000_000.0 + 3601):
+            loaded_session = SessionStore(session_key=session_key)
+            assert "user_id" not in loaded_session
+            assert loaded_session.session_key is None
+            assert not loaded_session.exists(session_key)
+
+    @override_settings(SESSION_COOKIE_AGE=3600)
+    def test_rolling_save_restarts_the_max_age(self):
+        """Every save re-encrypts the session with the current time, so active sessions keep working."""
+        with patch("time.time", return_value=1_000_000.0):
+            session_key = self._saved_session_key()
+
+        with patch("time.time", return_value=1_000_000.0 + 3000):
+            session_store = SessionStore(session_key=session_key)
+            session_store.modified = True
+            session_store.save()
+            rolled_session_key = session_store.session_key
+
+        with patch("time.time", return_value=1_000_000.0 + 6000):
+            assert SessionStore(session_key=rolled_session_key)["user_id"] == "test_user"

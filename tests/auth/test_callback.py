@@ -2,9 +2,11 @@ from unittest.mock import patch
 
 import pytest
 from django.conf import settings
+from django.http import HttpRequest
 from django.test import RequestFactory
 
 from tests.utilities import (
+    resolve_test_redirect_url,
     test_login_state_secret,
 )
 from wristband.django_auth.auth import WristbandAuth
@@ -45,11 +47,25 @@ class TestWristbandAuthCallback:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             token_expiration_buffer=60,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
         self.factory = RequestFactory()
+
+    def _add_login_state_cookie(
+        self, request: HttpRequest, state: str = "test_state", encrypted_state: str = "test_state"
+    ) -> None:
+        """Adds a login state cookie for the given state to the request, encrypting encrypted_state inside it."""
+        login_state = LoginState(
+            state=encrypted_state,
+            code_verifier="test_verifier",
+            redirect_uri="https://app.example.com/callback",
+            return_url=None,
+            custom_state=None,
+        )
+        request.COOKIES = {f"login#{state}#1640995200000": self.wristband_auth._encrypt_login_state(login_state)}
 
     def test_callback_missing_state_raises_error(self) -> None:
         """Test callback raises TypeError when state parameter is missing."""
@@ -58,7 +74,7 @@ class TestWristbandAuthCallback:
         with pytest.raises(
             TypeError, match="Invalid query parameter \\[state\\] passed from Wristband during callback"
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_empty_state_raises_error(self) -> None:
         """Test callback raises TypeError when state parameter is empty."""
@@ -67,7 +83,7 @@ class TestWristbandAuthCallback:
         with pytest.raises(
             TypeError, match="Invalid query parameter \\[state\\] passed from Wristband during callback"
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_missing_tenant_name_with_subdomain_parsing_raises_error(self) -> None:
         """Test callback raises WristbandError when tenant subdomain missing with subdomain parsing enabled."""
@@ -78,7 +94,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -86,7 +102,7 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state", HTTP_HOST="invalid.domain.com")
 
         with pytest.raises(WristbandError) as exc_info:
-            wristband_auth.callback(request)
+            wristband_auth.callback(request, resolve_test_redirect_url)
 
         # Check the error message contains expected content
         assert "missing_tenant_subdomain" in str(exc_info.value)
@@ -97,7 +113,7 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state")
 
         with pytest.raises(WristbandError) as exc_info:
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert "missing_tenant_name" in str(exc_info.value)
         assert "tenant_name" in str(exc_info.value)
@@ -105,20 +121,44 @@ class TestWristbandAuthCallback:
     def test_callback_with_error_login_required_returns_redirect(self) -> None:
         """Test callback returns redirect when error=login_required."""
         request = self.factory.get("/callback?error=login_required&state=test_state&tenant_name=tenant1")
+        self._add_login_state_cookie(request)
 
-        result = self.wristband_auth.callback(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://auth.example.com/login?tenant_name=tenant1"
+        assert result.reason == CallbackFailureReason.LOGIN_REQUIRED
+        assert result.response["Location"] == "https://auth.example.com/login?tenant_name=tenant1"
+
+    def test_callback_with_error_and_no_login_state_cookie_returns_missing_login_state(self) -> None:
+        """Test a Wristband error isn't acted on until the login state cookie is verified."""
+        request = self.factory.get(
+            "/callback?error=access_denied&error_description=User denied access&state=test_state&tenant_name=tenant1"
+        )
+
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
+
+        assert isinstance(result, RedirectRequiredCallbackResult)
+        assert result.reason == CallbackFailureReason.MISSING_LOGIN_STATE
+
+    def test_callback_with_error_and_mismatched_state_returns_invalid_login_state(self) -> None:
+        """Test a Wristband error isn't acted on when the state doesn't match the login state cookie."""
+        request = self.factory.get("/callback?error=login_required&state=test_state&tenant_name=tenant1")
+        self._add_login_state_cookie(request, encrypted_state="different_state")
+
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
+
+        assert isinstance(result, RedirectRequiredCallbackResult)
+        assert result.reason == CallbackFailureReason.INVALID_LOGIN_STATE
 
     def test_callback_with_other_error_raises_wristband_error(self) -> None:
         """Test callback raises WristbandError for non-login_required errors."""
         request = self.factory.get(
             "/callback?error=access_denied&error_description=User denied access&state=test_state&tenant_name=tenant1"
         )
+        self._add_login_state_cookie(request)
 
         with pytest.raises(WristbandError) as exc_info:
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         # Check that the error contains the expected content
         assert "access_denied" in str(exc_info.value)
@@ -127,9 +167,10 @@ class TestWristbandAuthCallback:
     def test_callback_with_error_no_description_uses_empty_string(self) -> None:
         """Test callback uses empty description when error_description missing."""
         request = self.factory.get("/callback?error=access_denied&state=test_state&tenant_name=tenant1")
+        self._add_login_state_cookie(request)
 
         with pytest.raises(WristbandError) as exc_info:
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         # Check that the error contains the expected content
         assert "access_denied" in str(exc_info.value)
@@ -139,10 +180,10 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state&tenant_name=tenant1")
         # No cookies set on request
 
-        result = self.wristband_auth.callback(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://auth.example.com/login?tenant_name=tenant1"
+        assert result.response["Location"] == "https://auth.example.com/login?tenant_name=tenant1"
 
     def test_callback_mismatched_state_returns_redirect(self) -> None:
         """Test callback returns redirect when state from cookie doesn't match param."""
@@ -159,10 +200,10 @@ class TestWristbandAuthCallback:
         encrypted_cookie = self.wristband_auth._encrypt_login_state(login_state)
         request.COOKIES = {"login#param_state#1640995200000": encrypted_cookie}
 
-        result = self.wristband_auth.callback(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://auth.example.com/login?tenant_name=tenant1"
+        assert result.response["Location"] == "https://auth.example.com/login?tenant_name=tenant1"
 
     def test_callback_missing_code_after_validation_raises_error(self) -> None:
         """Test callback raises ValueError when code is missing after state validation."""
@@ -181,7 +222,7 @@ class TestWristbandAuthCallback:
         with pytest.raises(
             ValueError, match="Invalid query parameter \\[code\\] passed from Wristband during callback"
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     @patch("wristband.django_auth.auth.time.time")
     def test_callback_successful_token_exchange_returns_completed(self, mock_time) -> None:
@@ -222,7 +263,7 @@ class TestWristbandAuthCallback:
 
         with patch.object(self.wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(self.wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                result = self.wristband_auth.callback(request)
+                result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, CompletedCallbackResult)
 
@@ -236,7 +277,8 @@ class TestWristbandAuthCallback:
         assert callback_data.user_info == mock_user_info
         assert callback_data.custom_state == {"user": "123"}
         assert callback_data.refresh_token == "refresh_token_123"
-        assert callback_data.return_url == "https://app.example.com/dashboard"
+        # Off-site return URL is rejected by open redirect validation.
+        assert callback_data.return_url is None
         assert callback_data.tenant_custom_domain is None
 
     @patch("wristband.django_auth.auth.time.time")
@@ -281,7 +323,7 @@ class TestWristbandAuthCallback:
                 with patch.object(
                     self.wristband_auth._wristband_api, "validate_tenant_custom_domain", return_value=True
                 ) as mock_validate:
-                    result = self.wristband_auth.callback(request)
+                    result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         mock_validate.assert_called_once_with("custom.tenant.com")
         assert isinstance(result, CompletedCallbackResult)
@@ -299,6 +341,7 @@ class TestWristbandAuthCallback:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_no_buffer)
@@ -335,7 +378,7 @@ class TestWristbandAuthCallback:
 
         with patch.object(wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                result = wristband_auth.callback(request)
+                result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, CompletedCallbackResult)
         assert result.callback_data.expires_in == 3540
@@ -358,10 +401,10 @@ class TestWristbandAuthCallback:
         with patch.object(self.wristband_auth._wristband_api, "get_tokens") as mock_get_tokens:
             mock_get_tokens.side_effect = InvalidGrantError("Invalid authorization code")
 
-            result = self.wristband_auth.callback(request)
+            result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://auth.example.com/login?tenant_name=tenant1"
+        assert result.response["Location"] == "https://auth.example.com/login?tenant_name=tenant1"
 
     def test_callback_other_exception_gets_raised(self) -> None:
         """Test callback re-raises other exceptions that occur during token exchange."""
@@ -381,7 +424,7 @@ class TestWristbandAuthCallback:
             mock_get_tokens.side_effect = Exception("Network error")
 
             with pytest.raises(Exception, match="Network error"):
-                self.wristband_auth.callback(request)
+                self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_duplicate_query_parameters_raise_error(self) -> None:
         """Test callback raises TypeError for duplicate query parameters."""
@@ -390,7 +433,7 @@ class TestWristbandAuthCallback:
         with pytest.raises(
             TypeError, match="More than one instance of the query parameter \\[code\\] was present in the request"
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_with_subdomain_parsing_extracts_tenant_correctly(self) -> None:
         """Test callback extracts tenant name from subdomain when subdomain parsing enabled."""
@@ -401,7 +444,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             token_expiration_buffer=60,
             auto_configure_enabled=False,
         )
@@ -439,8 +482,8 @@ class TestWristbandAuthCallback:
 
         with patch.object(wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                with patch("wristband.django_auth.auth.time.time", return_value=1640995200.0):
-                    result = wristband_auth.callback(request)
+                with patch("wristband.django_auth.auth.time", **{"time.return_value": 1640995200.0}):
+                    result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, CompletedCallbackResult)
         assert result.callback_data.tenant_name == "tenant1"
@@ -454,11 +497,11 @@ class TestWristbandAuthCallback:
         request = self.factory.get(expected_url)
 
         with patch.object(self.wristband_auth._wristband_api, "validate_tenant_custom_domain", return_value=True):
-            result = self.wristband_auth.callback(request)
+            result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert (
-            result.redirect_url
+            result.response["Location"]
             == "https://auth.example.com/login?tenant_name=tenant1&tenant_custom_domain=custom.tenant.com"
         )
 
@@ -471,7 +514,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -480,10 +523,10 @@ class TestWristbandAuthCallback:
             "/callback?error=login_required&state=test_state", HTTP_HOST="tenant1.auth.example.com"
         )
 
-        result = wristband_auth.callback(request)
+        result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://tenant1.auth.example.com/login"
+        assert result.response["Location"] == "https://tenant1.auth.example.com/login"
 
     @patch("wristband.django_auth.auth.time.time")
     def test_callback_with_zero_token_expiration_buffer(self, mock_time) -> None:
@@ -497,6 +540,7 @@ class TestWristbandAuthCallback:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             token_expiration_buffer=0,  # Zero buffer
             auto_configure_enabled=False,
         )
@@ -534,7 +578,7 @@ class TestWristbandAuthCallback:
 
         with patch.object(wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                result = wristband_auth.callback(request)
+                result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         # Should not apply any buffer (3600 - 0 = 3600)
         assert isinstance(result, CompletedCallbackResult)
@@ -546,7 +590,7 @@ class TestWristbandAuthCallback:
 
         # Test MISSING_LOGIN_STATE
         request = self.factory.get("/callback?code=auth_code&state=test_state&tenant_name=tenant1")
-        result = self.wristband_auth.callback(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.reason == CallbackFailureReason.MISSING_LOGIN_STATE
 
@@ -561,13 +605,14 @@ class TestWristbandAuthCallback:
         encrypted_cookie = self.wristband_auth._encrypt_login_state(login_state)
         request = self.factory.get("/callback?code=auth_code&state=test_state&tenant_name=tenant1")
         request.COOKIES = {"login#test_state#1640995200000": encrypted_cookie}
-        result = self.wristband_auth.callback(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.reason == CallbackFailureReason.INVALID_LOGIN_STATE
 
         # Test LOGIN_REQUIRED
         request = self.factory.get("/callback?error=login_required&state=test_state&tenant_name=tenant1")
-        result = self.wristband_auth.callback(request)
+        self._add_login_state_cookie(request)
+        result = self.wristband_auth.callback(request, resolve_test_redirect_url)
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.reason == CallbackFailureReason.LOGIN_REQUIRED
 
@@ -585,7 +630,7 @@ class TestWristbandAuthCallback:
 
         with patch.object(self.wristband_auth._wristband_api, "get_tokens") as mock_get_tokens:
             mock_get_tokens.side_effect = InvalidGrantError("Invalid authorization code")
-            result = self.wristband_auth.callback(request)
+            result = self.wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.reason == CallbackFailureReason.INVALID_GRANT
@@ -597,7 +642,7 @@ class TestWristbandAuthCallback:
         with pytest.raises(
             TypeError, match="More than one instance of the query parameter \\[state\\] was present in the request"
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_duplicate_tenant_name_parameter_raises_error(self) -> None:
         """Test callback raises TypeError for duplicate tenant_name query parameter."""
@@ -607,7 +652,7 @@ class TestWristbandAuthCallback:
             TypeError,
             match="More than one instance of the query parameter \\[tenant_name\\] was present in the request",
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_duplicate_tenant_custom_domain_parameter_raises_error(self) -> None:
         """Test callback raises TypeError for duplicate tenant_custom_domain query parameter."""
@@ -620,7 +665,7 @@ class TestWristbandAuthCallback:
             TypeError,
             match="More than one instance of the query parameter \\[tenant_custom_domain\\] was present in the request",
         ):
-            self.wristband_auth.callback(request)
+            self.wristband_auth.callback(request, resolve_test_redirect_url)
 
     def test_callback_with_port_in_subdomain_strips_port(self) -> None:
         """Test callback strips port from hostname when parsing tenant subdomain."""
@@ -631,7 +676,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -671,8 +716,8 @@ class TestWristbandAuthCallback:
 
         with patch.object(wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                with patch("wristband.django_auth.auth.time.time", return_value=1640995200.0):
-                    result = wristband_auth.callback(request)
+                with patch("wristband.django_auth.auth.time", **{"time.return_value": 1640995200.0}):
+                    result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, CompletedCallbackResult)
         assert result.callback_data.tenant_name == "tenant1"  # Port should be stripped
@@ -686,7 +731,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -694,7 +739,7 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state", HTTP_HOST="localhost")
 
         with pytest.raises(WristbandError) as exc_info:
-            wristband_auth.callback(request)
+            wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert "missing_tenant_subdomain" in str(exc_info.value)
 
@@ -707,7 +752,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -715,7 +760,7 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state", HTTP_HOST="tenant1.wrongdomain.com")
 
         with pytest.raises(WristbandError) as exc_info:
-            wristband_auth.callback(request)
+            wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert "missing_tenant_subdomain" in str(exc_info.value)
 
@@ -728,7 +773,7 @@ class TestWristbandAuthCallback:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -737,28 +782,28 @@ class TestWristbandAuthCallback:
         request = self.factory.get("/callback?code=auth_code&state=test_state", HTTP_HOST="auth.example.com")
 
         with pytest.raises(WristbandError) as exc_info:
-            wristband_auth.callback(request)
+            wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert "missing_tenant_subdomain" in str(exc_info.value)
 
 
 class TestWristbandAuthCallbackBackwardCompatibility:
-    """Test cases for backward compatibility with {tenant_domain} placeholder in callback."""
+    """Test cases for backward compatibility with {tenant_name} placeholder in callback."""
 
     def setup_method(self) -> None:
         """Set up test fixtures."""
         self.factory = RequestFactory()
 
     def test_callback_with_tenant_domain_placeholder_in_login_url(self) -> None:
-        """Test callback works with {tenant_domain} placeholder in login_url."""
+        """Test callback works with {tenant_name} placeholder in login_url."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
@@ -767,21 +812,21 @@ class TestWristbandAuthCallbackBackwardCompatibility:
             "/callback?error=login_required&state=test_state", HTTP_HOST="tenant1.auth.example.com"
         )
 
-        result = wristband_auth.callback(request)
+        result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
-        assert result.redirect_url == "https://tenant1.auth.example.com/login"
+        assert result.response["Location"] == "https://tenant1.auth.example.com/login"
 
     def test_callback_with_tenant_domain_placeholder_in_redirect_uri(self) -> None:
-        """Test callback works with {tenant_domain} placeholder in redirect_uri."""
+        """Test callback works with {tenant_name} placeholder in redirect_uri."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.app.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="app.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
@@ -818,22 +863,22 @@ class TestWristbandAuthCallbackBackwardCompatibility:
 
         with patch.object(wristband_auth._wristband_api, "get_tokens", return_value=mock_token_response):
             with patch.object(wristband_auth._wristband_api, "get_userinfo", return_value=mock_user_info):
-                with patch("wristband.django_auth.auth.time.time", return_value=1640995200.0):
-                    result = wristband_auth.callback(request)
+                with patch("wristband.django_auth.auth.time", **{"time.return_value": 1640995200.0}):
+                    result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, CompletedCallbackResult)
         assert result.callback_data.tenant_name == "tenant1"
 
     def test_callback_builds_login_url_with_tenant_domain_and_custom_domain_param(self) -> None:
-        """Test callback builds correct login URL with {tenant_domain} placeholder and custom domain param."""
+        """Test callback builds correct login URL with {tenant_name} placeholder and custom domain param."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
@@ -844,22 +889,25 @@ class TestWristbandAuthCallbackBackwardCompatibility:
         )
 
         with patch.object(wristband_auth._wristband_api, "validate_tenant_custom_domain", return_value=True):
-            result = wristband_auth.callback(request)
+            result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         # Should substitute tenant_domain with tenant1 and include custom domain param
-        assert result.redirect_url == "https://tenant1.auth.example.com/login?tenant_custom_domain=custom.tenant.com"
+        assert (
+            result.response["Location"]
+            == "https://tenant1.auth.example.com/login?tenant_custom_domain=custom.tenant.com"
+        )
 
     def test_callback_mixed_tenant_name_and_tenant_domain_placeholders(self) -> None:
-        """Test callback works when mixing {tenant_name} and {tenant_domain} placeholders."""
+        """Test callback works when mixing {tenant_name} and {tenant_name} placeholders."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
+            login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
@@ -868,8 +916,8 @@ class TestWristbandAuthCallbackBackwardCompatibility:
             "/callback?error=login_required&state=test_state", HTTP_HOST="tenant1.auth.example.com"
         )
 
-        result = wristband_auth.callback(request)
+        result = wristband_auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         # Both placeholders should be substituted with tenant1
-        assert result.redirect_url == "https://tenant1.auth.example.com/login"
+        assert result.response["Location"] == "https://tenant1.auth.example.com/login"

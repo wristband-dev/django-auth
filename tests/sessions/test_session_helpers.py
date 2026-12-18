@@ -1,5 +1,5 @@
 from typing import Union, get_origin, get_type_hints
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from django.contrib.sessions.backends.cache import SessionStore
@@ -22,6 +22,7 @@ def mock_request():
     session = SessionStore()
     session.create()
     request.session = session
+    request.META = {}
     return request
 
 
@@ -146,6 +147,38 @@ class TestSessionFromCallback:
         session_from_callback(mock_request, callback_data_full)
 
         assert mock_request.session.modified is True
+
+    def test_session_from_callback_replaces_fields_from_earlier_login(self, mock_request, callback_data_minimal):
+        """Fields from an earlier login don't survive when the new login doesn't set them."""
+        mock_request.session["refresh_token"] = "old_refresh_token"
+        mock_request.session["tenant_custom_domain"] = "old.example.com"
+        mock_request.session["old_custom_field"] = "old_value"
+
+        session_from_callback(mock_request, callback_data_minimal)
+
+        assert "refresh_token" not in mock_request.session
+        assert "tenant_custom_domain" not in mock_request.session
+        assert "old_custom_field" not in mock_request.session
+        assert mock_request.session["access_token"] == "access_token_456"
+
+    def test_session_from_callback_gives_session_a_new_id(self, mock_request, callback_data_full):
+        """The session gets a new ID at login, as with Django's login(), to block session fixation."""
+        mock_request.session["user_id"] = "attacker_fixed_session"
+        mock_request.session.save()
+        old_session_key = mock_request.session.session_key
+
+        session_from_callback(mock_request, callback_data_full)
+        mock_request.session.save()
+
+        assert mock_request.session.session_key != old_session_key
+        assert mock_request.session["user_id"] == "user_123"
+
+    def test_session_from_callback_rotates_csrf_token(self, mock_request, callback_data_full):
+        """A new CSRF token is issued at login, as with Django's login()."""
+        with patch("wristband.django_auth.sessions.session_helpers.rotate_token") as mock_rotate_token:
+            session_from_callback(mock_request, callback_data_full)
+
+        mock_rotate_token.assert_called_once_with(mock_request)
 
     def test_session_from_callback_raises_on_none_callback_data(self, mock_request):
         """Test that ValueError is raised when callback_data is None."""

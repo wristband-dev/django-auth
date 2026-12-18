@@ -34,6 +34,7 @@ class TestWristbandAuthLogout:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -115,7 +116,7 @@ class TestWristbandAuthLogout:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             is_application_custom_domain_active=True,  # Uses "." separator
             auto_configure_enabled=False,
         )
@@ -157,6 +158,7 @@ class TestWristbandAuthLogout:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             custom_application_login_page_url=custom_url,
             auto_configure_enabled=False,
         )
@@ -263,6 +265,7 @@ class TestWristbandAuthLogout:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             is_application_custom_domain_active=True,
             auto_configure_enabled=False,
         )
@@ -416,6 +419,33 @@ class TestWristbandAuthLogout:
         with pytest.raises(ValueError, match="The \\[state\\] logout config cannot exceed 512 characters."):
             self.wristband_auth.logout(request, logout_config)
 
+    def test_logout_with_state_too_long_does_not_revoke_refresh_token(self) -> None:
+        """Test the state length is checked before the refresh token is revoked."""
+        request = self.factory.get("/logout?tenant_name=tenant1")
+        logout_config = LogoutConfig(refresh_token="refresh_token_123", state="a" * 513)
+
+        with patch.object(self.wristband_auth._wristband_api, "revoke_refresh_token") as mock_revoke:
+            with pytest.raises(ValueError):
+                self.wristband_auth.logout(request, logout_config)
+
+        mock_revoke.assert_not_called()
+
+    def test_logout_url_encodes_redirect_url_and_state(self) -> None:
+        """Test redirect_url and state are URL-encoded in the Wristband logout URL."""
+        request = self.factory.get("/logout?tenant_name=tenant1")
+        logout_config = LogoutConfig(
+            redirect_url="https://app.example.com/bye?from=logout&x=1#top",
+            state="a b&c=d?e/f",
+        )
+
+        response = self.wristband_auth.logout(request, logout_config)
+
+        assert response["Location"] == (
+            "https://tenant1-auth.example.com/api/v1/logout?client_id=test_client_id"
+            "&redirect_url=https%3A%2F%2Fapp.example.com%2Fbye%3Ffrom%3Dlogout%26x%3D1%23top"
+            "&state=a%20b%26c%3Dd%3Fe%2Ff"
+        )
+
     def test_logout_with_state_exactly_512_characters_succeeds(self) -> None:
         """Test logout succeeds when state is exactly 512 characters."""
         request = self.factory.get("/logout?tenant_name=tenant1")
@@ -434,22 +464,22 @@ class TestWristbandAuthLogout:
 
 
 class TestWristbandAuthLogoutBackwardCompatibility:
-    """Test cases for backward compatibility with {tenant_domain} placeholder in logout."""
+    """Test cases for backward compatibility with {tenant_name} placeholder in logout."""
 
     def setup_method(self) -> None:
         """Set up test fixtures."""
         self.factory = RequestFactory()
 
     def test_logout_with_tenant_domain_placeholder_in_login_url(self) -> None:
-        """Test logout works with {tenant_domain} placeholder in login_url."""
+        """Test logout works with {tenant_name} placeholder in login_url."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
@@ -465,15 +495,15 @@ class TestWristbandAuthLogoutBackwardCompatibility:
         assert_redirect_no_cache(response, expected_url)
 
     def test_logout_with_tenant_domain_and_custom_domain_active(self) -> None:
-        """Test logout with {tenant_domain} placeholder and custom domain active (dot separator)."""
+        """Test logout with {tenant_name} placeholder and custom domain active (dot separator)."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             is_application_custom_domain_active=True,  # Use dot separator
             auto_configure_enabled=False,
         )
@@ -490,15 +520,15 @@ class TestWristbandAuthLogoutBackwardCompatibility:
         assert_redirect_no_cache(response, expected_url)
 
     def test_logout_with_tenant_domain_config_takes_precedence(self) -> None:
-        """Test logout with {tenant_domain} respects LogoutConfig tenant_name precedence."""
+        """Test logout with {tenant_name} respects LogoutConfig tenant_name precedence."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)

@@ -1,22 +1,22 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "wristband-django-auth"
-version = "1.2.0"
+version = "2.0.0"
 description = "SDK for integrating your Python Django application with Wristband. Handles user authentication, session management, and token management. Optional Django Rest Framework (DRF) support included."
 readme = "README_PYPI.md"
 license = "MIT"
 authors = [
     {name = "Wristband", email = "support@wristband.dev"},
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "cryptography>=46.0.6",
-    "Django>=4.2",
-    "httpx>=0.24.0",
-    "wristband-python-jwt==0.1.2",
+    "cryptography>=50.0.0",
+    "Django>=5.2",
+    "httpx2>=2.17.1",
+    "wristband-python-jwt==0.2.1",
 ]
 keywords = [
     "api",
@@ -37,51 +37,49 @@ keywords = [
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Operating System :: OS Independent",
     "Intended Audience :: Developers",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Security",
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Framework :: Django",
-    "Framework :: Django :: 4.2",
-    "Framework :: Django :: 5.0",
-    "Framework :: Django :: 5.1",
     "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.0",
+    "Framework :: Django :: 6.1",
 ]
 
 [project.optional-dependencies]
 # DRF support - optional for users who want DRF authentication classes
 drf = [
-    "djangorestframework>=3.15.0",
+    "djangorestframework>=3.18.2",
 ]
 
 # Everything
 all = [
-    "djangorestframework>=3.15.0",
+    "djangorestframework>=3.18.2",
 ]
 
 # Development dependencies
 dev = [
-    "djangorestframework>=3.15.0",
-    "setuptools>=61",
-    "pytest>=8.2.0",
+    "djangorestframework>=3.18.2",
+    "setuptools>=84.1.0",
+    "pytest>=9.0.3",
     "pytest-cov>=5.0.0,<6.0.0",
-    "pytest-httpx>=0.21.0",
     "mypy>=1.10.0",
     "types-jsonschema",
     "django-stubs",
     "flake8>=6.0.0,<7.0.0",
     "flake8-pyproject>=1.2.0",
-    "pip-audit>=2.0.0",
+    "pip-audit>=2.10.1",
     "bandit>=1.7.0",
     "build>=0.10.0",
-    "twine>=4.0.0", 
-    "black>=23.0.0",
+    "twine>=7.0.0",
+    "black>=26.3.1",
     "isort>=5.12.0",
 ]
 
@@ -97,17 +95,20 @@ where = ["src"]
 "" = "src"
 
 [tool.setuptools.package-data]
-"wristband" = ["py.typed"]
+"wristband.django_auth" = ["py.typed"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+minversion = "9.0"
+addopts = "-ra -q --strict-markers --strict-config"
+testpaths = ["tests"]
 
 [tool.flake8]
 max-line-length = 120
 extend-ignore = ["E203", "W503"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 disallow_untyped_defs = true
 disallow_any_generics = true
 warn_return_any = true
@@ -123,7 +124,7 @@ ignore_missing_imports = true
 
 [tool.black]
 line-length = 120
-target-version = ['py39']
+target-version = ['py311']
 
 [tool.isort]
 profile = "black"

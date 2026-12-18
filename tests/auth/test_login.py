@@ -41,6 +41,7 @@ class TestWristbandAuthLogin:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
         )
@@ -71,6 +72,7 @@ class TestWristbandAuthLogin:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             custom_application_login_page_url=custom_url,
             auto_configure_enabled=False,
         )
@@ -164,10 +166,10 @@ class TestWristbandAuthLogin:
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_name}.auth.example.com/login",
-            redirect_uri="https://{tenant_name}.app.example.com/callback",
+            login_url="https://{tenant_name}.custom.com/login",
+            redirect_uri="https://{tenant_name}.custom.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="custom.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "email"],
             auto_configure_enabled=False,
         )
@@ -187,7 +189,7 @@ class TestWristbandAuthLogin:
 
         # Validate query params
         assert_authorize_query_params(
-            query_params, "test_client_id", "https://{tenant_name}.app.example.com/callback", "openid email"
+            query_params, "test_client_id", "https://{tenant_name}.custom.com/callback", "openid email"
         )
 
         # Validate login state cookie is set
@@ -327,20 +329,18 @@ class TestWristbandAuthCreateLoginState:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
         self.factory = RequestFactory()
 
     def test_create_login_state_with_return_url(self) -> None:
-        """Test _create_login_state captures return_url from request."""
-        request = self.factory.get("/login?return_url=https://app.example.com/dashboard")
-
+        """Test _create_login_state stores the resolved return_url."""
         result = self.wristband_auth._create_login_state(
-            request,
             self.auth_config.redirect_uri or "",
             None,  # custom_state
-            None,  # return_url (will use query param)
+            "https://app.example.com/dashboard",
         )
 
         assert result.return_url == "https://app.example.com/dashboard"
@@ -348,30 +348,31 @@ class TestWristbandAuthCreateLoginState:
         assert result.state is not None
         assert result.code_verifier is not None
 
-    def test_create_login_state_multiple_return_urls_raises_error(self) -> None:
-        """Test _create_login_state raises error when multiple return_url params exist."""
+    def test_create_login_state_ignores_return_url_query_param(self) -> None:
+        """Test _create_login_state only uses the resolved return_url, never the raw query param."""
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", None, None)
+
+        assert result.return_url is None
+
+    def test_resolve_return_url_multiple_return_urls_raises_error(self) -> None:
+        """Test _resolve_return_url raises error when multiple return_url params exist."""
         request = self.factory.get("/login?return_url=url1&return_url=url2")
 
         with pytest.raises(TypeError, match="More than one \\[return_url\\] query parameter was encountered"):
-            self.wristband_auth._create_login_state(request, self.auth_config.redirect_uri or "", None, None)
+            self.wristband_auth._resolve_return_url(request)
 
     def test_create_login_state_no_return_url(self) -> None:
         """Test _create_login_state handles missing return_url."""
-        request = self.factory.get("/login")
-
-        result = self.wristband_auth._create_login_state(request, self.auth_config.redirect_uri or "", None, None)
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", None, None)
 
         assert result.return_url is None
         assert result.redirect_uri == self.auth_config.redirect_uri
 
     def test_create_login_state_with_custom_state(self) -> None:
         """Test _create_login_state includes custom state."""
-        request = self.factory.get("/login")
         custom_state = {"app": "test", "user": "123"}
 
-        result = self.wristband_auth._create_login_state(
-            request, self.auth_config.redirect_uri or "", custom_state, None
-        )
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", custom_state, None)
 
         assert result.custom_state == custom_state
 
@@ -388,6 +389,7 @@ class TestWristbandAuthGenerateRandomString:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -426,6 +428,7 @@ class TestWristbandAuthEncryptDecryptLoginState:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -478,6 +481,7 @@ class TestWristbandAuthGenerateCodeChallenge:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -513,6 +517,7 @@ class TestWristbandAuthGetOAuthAuthorizeUrl:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "email", "profile"],
             auto_configure_enabled=False,
         )
@@ -666,6 +671,7 @@ class TestWristbandAuthCookieManagement:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -721,6 +727,7 @@ class TestWristbandAuthBuildTenantLoginUrl:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -734,7 +741,7 @@ class TestWristbandAuthBuildTenantLoginUrl:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -784,6 +791,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -798,7 +806,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -842,7 +850,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -862,7 +870,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -882,7 +890,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -891,7 +899,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="tenant1.wrong.com"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_no_subdomain(self) -> None:
         """Test _resolve_tenant_name returns None when no subdomain present."""
@@ -902,7 +910,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -911,7 +919,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="auth.example.com"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_no_dots(self) -> None:
         """Test _resolve_tenant_name returns None when hostname has no dots."""
@@ -922,7 +930,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -931,7 +939,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="localhost"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_with_port_and_no_dots(self) -> None:
         """Test _resolve_tenant_name returns None when hostname with port has no dots."""
@@ -942,7 +950,7 @@ class TestWristbandAuthResolveTenantMethods:
             login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config_with_subdomain)
@@ -951,7 +959,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="localhost:8080"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
 
 class TestWristbandAuthAssertSingleParam:
@@ -966,6 +974,7 @@ class TestWristbandAuthAssertSingleParam:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -1015,6 +1024,7 @@ class TestClearOldestLoginStateCooie:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         self.wristband_auth = WristbandAuth(self.auth_config)
@@ -1116,6 +1126,7 @@ class TestClearOldestLoginStateCooie:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             dangerously_disable_secure_cookies=True,
             auto_configure_enabled=False,
         )
@@ -1165,22 +1176,22 @@ class TestClearOldestLoginStateCooie:
 
 
 class TestWristbandAuthLoginBackwardCompatibility:
-    """Test cases for backward compatibility with {tenant_domain} placeholder in login."""
+    """Test cases for backward compatibility with {tenant_name} placeholder in login."""
 
     def setup_method(self) -> None:
         """Set up test fixtures."""
         self.factory = RequestFactory()
 
     def test_login_with_tenant_domain_placeholder_in_login_url(self) -> None:
-        """Test login works with {tenant_domain} placeholder in login_url."""
+        """Test login works with {tenant_name} placeholder in login_url."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
         )
@@ -1195,23 +1206,21 @@ class TestWristbandAuthLoginBackwardCompatibility:
         _, query_params = assert_redirect_no_cache(response, expected_url)
 
         # Validate query params
-        assert_authorize_query_params(
-            query_params, "test_client_id", "https://{tenant_domain}.app.example.com/callback"
-        )
+        assert_authorize_query_params(query_params, "test_client_id", "https://{tenant_name}.app.example.com/callback")
 
         # Validate login state cookie is set
         assert_single_login_cookie_valid(response)
 
     def test_login_with_tenant_domain_placeholder_and_subdomain_parsing(self) -> None:
-        """Test login with {tenant_domain} placeholder extracts tenant from subdomain."""
+        """Test login with {tenant_name} placeholder extracts tenant from subdomain."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
         )
@@ -1220,28 +1229,26 @@ class TestWristbandAuthLoginBackwardCompatibility:
         request = self.factory.get("/login", HTTP_HOST="tenant1.auth.example.com")
         response = wristband_auth.login(request)
 
-        # Validate redirect response substitutes {tenant_domain} with tenant1
+        # Validate redirect response substitutes {tenant_name} with tenant1
         expected_url = "https://tenant1-auth.example.com/api/v1/oauth2/authorize"
         _, query_params = assert_redirect_no_cache(response, expected_url)
 
         # Validate query params
-        assert_authorize_query_params(
-            query_params, "test_client_id", "https://{tenant_domain}.app.example.com/callback"
-        )
+        assert_authorize_query_params(query_params, "test_client_id", "https://{tenant_name}.app.example.com/callback")
 
         # Validate login state cookie is set
         assert_single_login_cookie_valid(response)
 
     def test_login_mixed_tenant_name_and_tenant_domain_placeholders(self) -> None:
-        """Test login works when mixing {tenant_name} and {tenant_domain} placeholders."""
+        """Test login works when mixing {tenant_name} and {tenant_name} placeholders."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
+            login_url="https://{tenant_name}.auth.example.com/login",
             redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
         )
@@ -1262,15 +1269,15 @@ class TestWristbandAuthLoginBackwardCompatibility:
         assert_single_login_cookie_valid(response)
 
     def test_login_with_tenant_domain_and_custom_domain_param(self) -> None:
-        """Test login with {tenant_domain} placeholder and tenant_custom_domain param."""
+        """Test login with {tenant_name} placeholder and tenant_custom_domain param."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
         )
@@ -1288,15 +1295,13 @@ class TestWristbandAuthLoginBackwardCompatibility:
         _, query_params = assert_redirect_no_cache(response, expected_url)
 
         # Validate query params
-        assert_authorize_query_params(
-            query_params, "test_client_id", "https://{tenant_domain}.app.example.com/callback"
-        )
+        assert_authorize_query_params(query_params, "test_client_id", "https://{tenant_name}.app.example.com/callback")
 
         # Validate login state cookie is set
         assert_single_login_cookie_valid(response)
 
     def test_login_with_tenant_domain_without_subdomain_parsing(self) -> None:
-        """Test login with {tenant_domain} placeholder using tenant_name query param (no subdomain parsing)."""
+        """Test login with {tenant_name} placeholder using tenant_name query param (no subdomain parsing)."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
@@ -1304,6 +1309,7 @@ class TestWristbandAuthLoginBackwardCompatibility:
             login_url="https://auth.example.com/login",
             redirect_uri="https://app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             # No parse_tenant_from_root_domain - uses tenant_name param
             scopes=["openid", "offline_access", "email"],
             auto_configure_enabled=False,
@@ -1324,39 +1330,39 @@ class TestWristbandAuthLoginBackwardCompatibility:
         assert_single_login_cookie_valid(response)
 
     def test_build_tenant_login_url_with_tenant_domain_placeholder(self) -> None:
-        """Test _build_tenant_login_url works with {tenant_domain} placeholder."""
+        """Test _build_tenant_login_url works with {tenant_name} placeholder."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             auto_configure_enabled=False,
         )
         wristband_auth = WristbandAuth(config)
 
         result = wristband_auth._build_tenant_login_url(
-            login_url="https://{tenant_domain}.auth.example.com/login",
+            login_url="https://{tenant_name}.auth.example.com/login",
             tenant_name="tenant1",
             tenant_custom_domain=None,
             parse_tenant_from_root_domain="auth.example.com",
         )
 
-        # {tenant_domain} should be substituted with tenant1
+        # {tenant_name} should be substituted with tenant1
         assert result == "https://tenant1.auth.example.com/login"
 
     def test_oauth_authorize_url_with_tenant_domain_placeholder(self) -> None:
-        """Test _get_oauth_authorize_url works with {tenant_domain} placeholder."""
+        """Test _get_oauth_authorize_url works with {tenant_name} placeholder."""
         config = AuthConfig(
             client_id="test_client_id",
             client_secret="test_client_secret",
             login_state_secret=test_login_state_secret,
-            login_url="https://{tenant_domain}.auth.example.com/login",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            login_url="https://{tenant_name}.auth.example.com/login",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             wristband_application_vanity_domain="auth.example.com",
-            parse_tenant_from_root_domain="auth.example.com",
+            application_authorization_requests_enabled=False,
             scopes=["openid", "email", "profile"],
             auto_configure_enabled=False,
         )
@@ -1366,7 +1372,7 @@ class TestWristbandAuthLoginBackwardCompatibility:
 
         oauth_config = OAuthAuthorizeUrlConfig(
             client_id="test_client_id",
-            redirect_uri="https://{tenant_domain}.app.example.com/callback",
+            redirect_uri="https://{tenant_name}.app.example.com/callback",
             code_verifier="test_verifier",
             scopes=["openid", "email", "profile"],
             state="test_state",

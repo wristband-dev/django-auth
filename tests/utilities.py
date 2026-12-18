@@ -2,10 +2,16 @@ from datetime import datetime, timezone
 from typing import Dict, List, Tuple
 from urllib.parse import ParseResult, parse_qs, urlparse
 
-from django.http import HttpResponse
+from django.http import HttpRequest, HttpResponse
 
 from wristband.django_auth.data_encryptor import DataEncryptor
-from wristband.django_auth.models import LoginState
+from wristband.django_auth.models import CallbackData, LoginState
+
+
+def resolve_test_redirect_url(request: HttpRequest, callback_data: CallbackData) -> str:
+    """Redirect URL resolver for callback() tests: the validated return URL, or the app home URL."""
+    return callback_data.return_url or "https://app.example.com/home"
+
 
 # Shared test secret
 test_login_state_secret = "this_is_a_very_long_secret_key_for_testing_purposes_123456789"
