@@ -336,14 +336,11 @@ class TestWristbandAuthCreateLoginState:
         self.factory = RequestFactory()
 
     def test_create_login_state_with_return_url(self) -> None:
-        """Test _create_login_state captures return_url from request."""
-        request = self.factory.get("/login?return_url=https://app.example.com/dashboard")
-
+        """Test _create_login_state stores the resolved return_url."""
         result = self.wristband_auth._create_login_state(
-            request,
             self.auth_config.redirect_uri or "",
             None,  # custom_state
-            None,  # return_url (will use query param)
+            "https://app.example.com/dashboard",
         )
 
         assert result.return_url == "https://app.example.com/dashboard"
@@ -351,30 +348,31 @@ class TestWristbandAuthCreateLoginState:
         assert result.state is not None
         assert result.code_verifier is not None
 
-    def test_create_login_state_multiple_return_urls_raises_error(self) -> None:
-        """Test _create_login_state raises error when multiple return_url params exist."""
+    def test_create_login_state_ignores_return_url_query_param(self) -> None:
+        """Test _create_login_state only uses the resolved return_url, never the raw query param."""
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", None, None)
+
+        assert result.return_url is None
+
+    def test_resolve_return_url_multiple_return_urls_raises_error(self) -> None:
+        """Test _resolve_return_url raises error when multiple return_url params exist."""
         request = self.factory.get("/login?return_url=url1&return_url=url2")
 
         with pytest.raises(TypeError, match="More than one \\[return_url\\] query parameter was encountered"):
-            self.wristband_auth._create_login_state(request, self.auth_config.redirect_uri or "", None, None)
+            self.wristband_auth._resolve_return_url(request)
 
     def test_create_login_state_no_return_url(self) -> None:
         """Test _create_login_state handles missing return_url."""
-        request = self.factory.get("/login")
-
-        result = self.wristband_auth._create_login_state(request, self.auth_config.redirect_uri or "", None, None)
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", None, None)
 
         assert result.return_url is None
         assert result.redirect_uri == self.auth_config.redirect_uri
 
     def test_create_login_state_with_custom_state(self) -> None:
         """Test _create_login_state includes custom state."""
-        request = self.factory.get("/login")
         custom_state = {"app": "test", "user": "123"}
 
-        result = self.wristband_auth._create_login_state(
-            request, self.auth_config.redirect_uri or "", custom_state, None
-        )
+        result = self.wristband_auth._create_login_state(self.auth_config.redirect_uri or "", custom_state, None)
 
         assert result.custom_state == custom_state
 
@@ -901,7 +899,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="tenant1.wrong.com"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_no_subdomain(self) -> None:
         """Test _resolve_tenant_name returns None when no subdomain present."""
@@ -921,7 +919,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="auth.example.com"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_no_dots(self) -> None:
         """Test _resolve_tenant_name returns None when hostname has no dots."""
@@ -941,7 +939,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="localhost"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
     def test_resolve_tenant_name_from_subdomain_with_port_and_no_dots(self) -> None:
         """Test _resolve_tenant_name returns None when hostname with port has no dots."""
@@ -961,7 +959,7 @@ class TestWristbandAuthResolveTenantMethods:
         with patch.object(request, "get_host", return_value="localhost:8080"):
             result = wristband_auth._resolve_tenant_name(request, "auth.example.com")
 
-        assert result is None
+        assert result == ""
 
 
 class TestWristbandAuthAssertSingleParam:

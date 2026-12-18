@@ -1,8 +1,9 @@
 """
 Encrypted cookie-based session backend for Django.
 
-This session backend stores session data in encrypted cookies using Fernet (AES-256-GCM).
-It supports key rotation by accepting up to 3 secret keys.
+This session backend stores session data in encrypted cookies using Fernet (AES-128-CBC with HMAC-SHA256).
+It supports key rotation by accepting up to 3 secret keys. Session cookies older than SESSION_COOKIE_AGE are
+rejected on the server, using the timestamp Fernet encrypts into every cookie.
 
 Configuration:
     SESSION_ENGINE = 'wristband.django_auth.sessions.backends.encrypted_cookies'
@@ -33,8 +34,11 @@ class SessionStore(SessionBase):
     """
     Encrypted cookie-based session backend for Django.
 
-    Stores session data in encrypted cookies using AES-256-GCM (via Fernet).
+    Stores session data in encrypted cookies using Fernet (AES-128-CBC with HMAC-SHA256).
     Supports key rotation by accepting multiple secret keys (max 3).
+
+    A session cookie older than the session max age (SESSION_COOKIE_AGE) fails to decrypt, so a copied
+    cookie stops working once it expires, even if the browser would still send it.
 
     The session_key contains the encrypted session data itself (not a database lookup key).
     Django's SessionMiddleware handles reading/writing cookies automatically.
@@ -83,7 +87,7 @@ class SessionStore(SessionBase):
         try:
             if self.session_key:
                 # session_key contains the encrypted data from the cookie
-                return self._encryptor.decrypt(self.session_key)
+                return self._encryptor.decrypt(self.session_key, ttl=self.get_session_cookie_age())
         except Exception:
             # Decryption failed - expired, tampered, or key rotated
             # Silent failure is intentional to prevent timing attacks
@@ -107,7 +111,7 @@ class SessionStore(SessionBase):
             return False
 
         try:
-            self._encryptor.decrypt(session_key)
+            self._encryptor.decrypt(session_key, ttl=self.get_session_cookie_age())
             return True
         except Exception:
             return False

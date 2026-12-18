@@ -1,7 +1,7 @@
 import time
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 
 from wristband.django_auth.exceptions import WristbandError
@@ -13,9 +13,9 @@ from wristband.django_auth.retry import (
 )
 
 
-def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
-    response = httpx.Response(status_code, request=httpx.Request("GET", "https://example.com"))
-    return httpx.HTTPStatusError(f"{status_code} error", request=response.request, response=response)
+def _http_status_error(status_code: int) -> httpx2.HTTPStatusError:
+    response = httpx2.Response(status_code, request=httpx2.Request("GET", "https://example.com"))
+    return httpx2.HTTPStatusError(f"{status_code} error", request=response.request, response=response)
 
 
 class TestWithRetry:
@@ -38,7 +38,7 @@ class TestWithRetry:
         assert fn.call_count == 3
 
     def test_retries_on_a_network_error_and_eventually_succeeds(self):
-        fn = Mock(side_effect=[httpx.ConnectError("Network failure"), "result"])
+        fn = Mock(side_effect=[httpx2.ConnectError("Network failure"), "result"])
 
         result = with_retry(fn)
 
@@ -56,7 +56,7 @@ class TestWithRetry:
     def test_does_not_retry_on_a_4xx_http_status_error(self):
         fn = Mock(side_effect=_http_status_error(400))
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             with_retry(fn)
 
         assert fn.call_count == 1
@@ -64,7 +64,7 @@ class TestWithRetry:
     def test_does_not_retry_on_a_404_http_status_error(self):
         fn = Mock(side_effect=_http_status_error(404))
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             with_retry(fn)
 
         assert fn.call_count == 1
@@ -80,15 +80,15 @@ class TestWithRetry:
     def test_exhausts_retries_and_raises_the_last_error_on_persistent_5xx_failures(self):
         fn = Mock(side_effect=_http_status_error(500))
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             with_retry(fn)
 
         assert fn.call_count == MAX_API_RETRY_ATTEMPTS
 
     def test_exhausts_retries_and_raises_the_last_error_on_persistent_network_failures(self):
-        fn = Mock(side_effect=httpx.ConnectError("Persistent network failure"))
+        fn = Mock(side_effect=httpx2.ConnectError("Persistent network failure"))
 
-        with pytest.raises(httpx.ConnectError):
+        with pytest.raises(httpx2.ConnectError):
             with_retry(fn)
 
         assert fn.call_count == MAX_API_RETRY_ATTEMPTS
@@ -106,7 +106,7 @@ class TestWithRetry:
         fn = Mock(side_effect=_http_status_error(400))
 
         start_time = time.monotonic()
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             with_retry(fn)
         elapsed = time.monotonic() - start_time
 

@@ -713,7 +713,14 @@ class CompletedCallbackResult:
     """Callback successfully completed with data for creating a session."""
 
     type: CallbackResultType = field(default=CallbackResultType.COMPLETED, init=False)
+    """Discriminator field indicating successful completion."""
     callback_data: CallbackData
+    """Data returned from successful callback processing, used to create user session."""
+    response: HttpResponse
+    """
+    The redirect response to the URL returned by the application's redirect URL resolver,
+    with the login state cookie already cleared.
+    """
 
 
 @dataclass
@@ -721,20 +728,23 @@ class RedirectRequiredCallbackResult:
     """Redirect is required, generally to a login route or page."""
 
     type: CallbackResultType = field(default=CallbackResultType.REDIRECT_REQUIRED, init=False)
-    redirect_url: str
+    """Discriminator field indicating redirect is required."""
     reason: CallbackFailureReason
+    """Specific reason why the callback failed and requires redirect."""
+    response: HttpResponse
+    """The redirect response to the Login Endpoint, with the login state cookie already cleared."""
 
 
 # Union type for the result
 CallbackResult = Union[CompletedCallbackResult, RedirectRequiredCallbackResult]
 """
-Represents the result of the callback execution after authentication. It can include the set of
-callback data necessary for creating an authenticated session in the event a redirect is not required.
+Represents the result of the callback execution after authentication.
 
-Attributes:
-    callback_data: The callback data received after authentication (COMPLETED only).
-    type: Enum representing the end result of callback execution.
-    redirect_url: The URL to redirect to (REDIRECT_REQUIRED only).
+The 'type' field is used to determine which variant:
+- CallbackResultType.COMPLETED: Callback succeeded, contains callback_data
+- CallbackResultType.REDIRECT_REQUIRED: Callback failed, contains reason
+
+Both variants always contain a redirect response with the login state cookie already cleared.
 """
 
 
@@ -918,8 +928,10 @@ class AuthStrategy(str, Enum):
     - JWT: Validates authentication using a Wristband JWT bearer token from the Authorization
            header. This is does not use sessions or refresh tokens.
 
-    Multiple strategies can be used together in a single decorator, tried in order
-    until one succeeds (e.g., try SESSION first, then fallback to JWT).
+    Multiple strategies can be used together in a single decorator, checked in order. A strategy
+    is skipped only when the request doesn't carry its credential (no session cookie for SESSION,
+    no Authorization header for JWT). The first strategy whose credential is present decides the
+    result: if it fails, the request is rejected without trying later strategies.
 
     Example:
         # Using strings (accepted for convenience)
@@ -957,7 +969,7 @@ class UnauthenticatedBehavior(str, Enum):
         @require_auth(on_unauthenticated=UnauthenticatedBehavior.JSON)
     """
 
-    REDIRECT = "redirect"  # Redirect to login URL
+    REDIRECT = "redirect"  # Redirect to the login URL path, with the requested URL as return_url
     JSON = "json"  # Return 401 JSON response
 
 
@@ -966,7 +978,7 @@ class JWTAuthConfig:
     """Configuration for JWT bearer token authentication."""
 
     jwks_cache_max_size: int = 20
-    jwks_cache_ttl: Optional[int] = None  # None = infinite TTL
+    jwks_cache_ttl: Optional[int] = None  # In milliseconds. None = infinite TTL
 
 
 @dataclass

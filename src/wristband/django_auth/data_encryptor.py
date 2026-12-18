@@ -3,11 +3,14 @@ import json
 from typing import Any, Dict, List, Optional, Union, cast
 
 from cryptography.fernet import Fernet, MultiFernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
 class DataEncryptor:
     """
-    Provides encryption and decryption of data using Fernet symmetric encryption.
+    Provides encryption and decryption of data using Fernet symmetric encryption
+    (AES-128-CBC with HMAC-SHA256).
 
     This class is designed to securely encrypt data dictionaries into strings suitable
     for storage in cookies and to decrypt those strings back into dictionaries.
@@ -17,7 +20,11 @@ class DataEncryptor:
     to remain valid during key rotation).
 
     The secret key(s) must be at least 32 characters to ensure sufficient entropy.
+    Each Fernet key is derived from the whole secret with HKDF-SHA256.
     """
+
+    _hkdf_salt = b"wristband-django-auth-v1"
+    _hkdf_info = b"fernet-key"
 
     cipher: Union[Fernet, MultiFernet]
 
@@ -47,16 +54,20 @@ class DataEncryptor:
             if len(key) < 32:
                 raise ValueError(f"Data Encryptor: secret_key at index {i} must be at least 32 characters long")
 
-            # Convert string to proper Fernet key format (base64 urlsafe-encoded 32 bytes)
-            key_bytes: bytes = key.encode("utf-8")[:32].ljust(32, b"\0")  # truncate to 32 bytes if longer
-            fernet_key: bytes = base64.urlsafe_b64encode(key_bytes)
-            fernet_keys.append(Fernet(fernet_key))
+            fernet_keys.append(Fernet(self._derive_fernet_key(key)))
 
         # Use MultiFernet if multiple keys, otherwise single Fernet
         if len(fernet_keys) > 1:
             self.cipher = MultiFernet(fernet_keys)
         else:
             self.cipher = fernet_keys[0]
+
+    def _derive_fernet_key(self, secret: str) -> bytes:
+        """
+        Derives a Fernet key (base64 urlsafe-encoded 32 bytes) from the whole secret using HKDF-SHA256.
+        """
+        hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=self._hkdf_salt, info=self._hkdf_info)
+        return base64.urlsafe_b64encode(hkdf.derive(secret.encode("utf-8")))
 
     def encrypt(self, data: Dict[str, Any]) -> str:
         """

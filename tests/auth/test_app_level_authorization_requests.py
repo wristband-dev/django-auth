@@ -7,7 +7,7 @@ import pytest
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
 
-from tests.utilities import test_login_state_secret
+from tests.utilities import resolve_test_redirect_url, test_login_state_secret
 from wristband.django_auth.auth import WristbandAuth
 from wristband.django_auth.models import (
     AuthConfig,
@@ -161,7 +161,7 @@ class TestLoginApplicationLevelAuthorizationRequests:
 
         response = auth.login(make_request(ROOT_DOMAIN, "/api/auth/login", {"return_url": "/a?b=c"}))
 
-        assert response["Location"] == f"https://{VANITY_DOMAIN}/login?client_id=test_client_id&state=/a%3Fb%3Dc"
+        assert response["Location"] == f"https://{VANITY_DOMAIN}/login?client_id=test_client_id&state=%2Fa%3Fb%3Dc"
         assert login_cookies(response) == {}
 
 
@@ -173,7 +173,7 @@ class TestCallbackApplicationLevelAuthorizationRequests:
             patch.object(auth._wristband_api, "get_tokens", return_value=MOCK_TOKENS),
             patch.object(auth._wristband_api, "get_userinfo", return_value=MOCK_USERINFO),
         ):
-            return auth.callback(request)
+            return auth.callback(request, resolve_test_redirect_url)
 
     def test_root_domain_return_url_is_rewritten_to_tenant_subdomain(self) -> None:
         auth = create_auth()
@@ -216,32 +216,41 @@ class TestCallbackApplicationLevelAuthorizationRequests:
         request = make_request(f"devs4you.{ROOT_DOMAIN}", "/api/auth/callback", {"code": "code", "state": "test_state"})
         request.COOKIES = encrypted_login_state_cookie(other_auth)
 
-        result = auth.callback(request)
+        result = auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.type == CallbackResultType.REDIRECT_REQUIRED
         assert result.reason == CallbackFailureReason.INVALID_LOGIN_STATE
-        assert result.redirect_url == f"https://devs4you.{ROOT_DOMAIN}/api/auth/login"
+        assert result.response["Location"] == f"https://devs4you.{ROOT_DOMAIN}/api/auth/login"
 
     def test_expired_cookie_returns_invalid_login_state(self) -> None:
         auth = create_auth()
         request = make_request(f"devs4you.{ROOT_DOMAIN}", "/api/auth/callback", {"code": "code", "state": "test_state"})
         request.COOKIES = encrypted_login_state_cookie(auth)
 
-        with patch("cryptography.fernet.time.time", return_value=time.time() + 3600 + 61):
-            result = auth.callback(request)
+        # Just past the 1-hour max age, with no extra allowance.
+        with patch("time.time", return_value=time.time() + 3600 + 5):
+            result = auth.callback(request, resolve_test_redirect_url)
 
         assert isinstance(result, RedirectRequiredCallbackResult)
         assert result.reason == CallbackFailureReason.INVALID_LOGIN_STATE
 
-    def test_create_callback_response_clears_cookie_on_root_domain(self) -> None:
+    def test_cookie_within_max_age_is_decrypted(self) -> None:
+        auth = create_auth()
+        (cookie_value,) = encrypted_login_state_cookie(auth).values()
+
+        with patch("time.time", return_value=time.time() + 3600 - 5):
+            assert auth._decrypt_login_state(cookie_value) is not None
+
+    def test_callback_response_clears_cookie_on_root_domain(self) -> None:
         auth = create_auth()
         request = make_request(f"devs4you.{ROOT_DOMAIN}", "/api/auth/callback", {"state": "test_state"})
         request.COOKIES = {"login#test_state#1640995200000": "value"}
 
-        response = auth.create_callback_response(request, "/home")
+        # The undecryptable cookie means a redirect is required, and its response still clears the cookie.
+        result = auth.callback(request, resolve_test_redirect_url)
 
-        cleared = response.cookies["login#test_state#1640995200000"]
+        cleared = result.response.cookies["login#test_state#1640995200000"]
         assert cleared["domain"] == f".{ROOT_DOMAIN}"
         assert cleared["max-age"] == 0
 

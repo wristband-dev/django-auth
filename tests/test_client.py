@@ -1,7 +1,7 @@
 import base64
 from unittest.mock import Mock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from wristband.django_auth.client import WristbandApiClient
@@ -13,7 +13,7 @@ from wristband.django_auth.retry import MAX_API_RETRY_ATTEMPTS
 class TestWristbandApiClientInit:
     """Test cases for WristbandApiClient initialization."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_init_valid_parameters(self, mock_client_class):
         """Test successful initialization with valid parameters."""
         mock_client_instance = Mock()
@@ -35,7 +35,7 @@ class TestWristbandApiClientInit:
         assert client.headers["Authorization"] == expected_auth_header
         assert client.headers["Content-Type"] == "application/x-www-form-urlencoded"
 
-        # Verify httpx.Client was called with correct parameters
+        # Verify httpx2.Client was called with correct parameters
         mock_client_class.assert_called_once_with(headers=client.headers, timeout=15.0)
 
     def test_init_empty_domain_raises_valueerror(self):
@@ -83,7 +83,7 @@ class TestWristbandApiClientInit:
         with pytest.raises(ValueError, match="Client secret is required"):
             WristbandApiClient("auth.example.com", "client_id", None)  # type: ignore
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_init_base64_encoding(self, mock_client_class):
         """Test that credentials are properly base64 encoded."""
         mock_client_instance = Mock()
@@ -100,7 +100,7 @@ class TestWristbandApiClientInit:
         auth_header = client.headers["Authorization"]
         assert auth_header == f"Basic {expected_encoded}"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_init_special_characters_in_credentials(self, mock_client_class):
         """Test initialization with special characters in credentials."""
         mock_client_instance = Mock()
@@ -119,7 +119,7 @@ class TestWristbandApiClientInit:
 class TestWristbandApiClientGetSdkConfiguration:
     """Test cases for get_sdk_configuration method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_success(self, mock_client_class):
         """Test successful SDK configuration retrieval."""
         mock_response = Mock()
@@ -155,12 +155,12 @@ class TestWristbandApiClientGetSdkConfiguration:
         # Verify the result is an SdkConfiguration object
         assert isinstance(result, SdkConfiguration)
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_http_error(self, mock_client_class):
         """Test handling of HTTP errors in SDK configuration retrieval."""
         mock_response = Mock()
         mock_response.status_code = 404
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             "404 Not Found", request=Mock(), response=mock_response
         )
 
@@ -177,7 +177,7 @@ class TestWristbandApiClientGetSdkConfiguration:
         assert exc_info.value.get_error() == "unexpected_error"
         assert "404 Not Found" in exc_info.value.get_error_description()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_json_error(self, mock_client_class):
         """Test handling of JSON decode errors in SDK configuration."""
         mock_response = Mock()
@@ -197,11 +197,11 @@ class TestWristbandApiClientGetSdkConfiguration:
         assert exc_info.value.get_error() == "unexpected_error"
         assert "Invalid JSON" in exc_info.value.get_error_description()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_connection_error(self, mock_client_class):
         """Test handling of connection errors in SDK configuration retrieval."""
         mock_client_instance = Mock()
-        mock_client_instance.get.side_effect = httpx.ConnectError("Connection failed")
+        mock_client_instance.get.side_effect = httpx2.ConnectError("Connection failed")
         mock_client_class.return_value = mock_client_instance
 
         client = WristbandApiClient("auth.example.com", "test_client_id", "client_secret")
@@ -213,11 +213,11 @@ class TestWristbandApiClientGetSdkConfiguration:
         assert exc_info.value.get_error() == "unexpected_error"
         assert "Connection failed" in exc_info.value.get_error_description()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_timeout_error(self, mock_client_class):
         """Test handling of timeout errors in SDK configuration retrieval."""
         mock_client_instance = Mock()
-        mock_client_instance.get.side_effect = httpx.ReadTimeout("Request timeout")
+        mock_client_instance.get.side_effect = httpx2.ReadTimeout("Request timeout")
         mock_client_class.return_value = mock_client_instance
 
         client = WristbandApiClient("auth.example.com", "test_client_id", "client_secret")
@@ -229,7 +229,7 @@ class TestWristbandApiClientGetSdkConfiguration:
         assert exc_info.value.get_error() == "unexpected_error"
         assert "Request timeout" in exc_info.value.get_error_description()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_malformed_response(self, mock_client_class):
         """Test handling of malformed SDK configuration response."""
         mock_response = Mock()
@@ -249,7 +249,7 @@ class TestWristbandApiClientGetSdkConfiguration:
         with pytest.raises(WristbandError):
             client.get_sdk_configuration()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_empty_response(self, mock_client_class):
         """Test handling of empty SDK configuration response."""
         mock_response = Mock()
@@ -266,7 +266,7 @@ class TestWristbandApiClientGetSdkConfiguration:
         with pytest.raises(WristbandError):
             client.get_sdk_configuration()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_minimal_valid_response(self, mock_client_class):
         """Test SDK configuration with minimal valid response."""
         mock_response = Mock()
@@ -291,7 +291,7 @@ class TestWristbandApiClientGetSdkConfiguration:
         assert isinstance(result, SdkConfiguration)
         # Test that minimal response is handled correctly
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_with_special_characters_in_client_id(self, mock_client_class):
         """Test SDK configuration with special characters in client ID."""
         mock_response = Mock()
@@ -326,7 +326,7 @@ class TestWristbandApiClientGetSdkConfiguration:
 
         assert isinstance(result, SdkConfiguration)
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_headers_are_correct(self, mock_client_class):
         """Test that SDK configuration uses correct headers (JSON, not form data)."""
         mock_response = Mock()
@@ -361,7 +361,7 @@ class TestWristbandApiClientGetSdkConfiguration:
 class TestWristbandApiClientGetTokens:
     """Test cases for get_tokens method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_success(self, mock_client_class):
         """Test successful token exchange."""
         mock_response = Mock()
@@ -398,7 +398,7 @@ class TestWristbandApiClientGetTokens:
         assert result.access_token == "access_123"
         assert result.refresh_token == "refresh_123"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_empty_code_raises_valueerror(self, mock_client_class):
         """Test that empty code raises ValueError."""
         mock_client_instance = Mock()
@@ -409,7 +409,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Authorization code is required"):
             client.get_tokens("", "https://app.com/callback", "code_verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_whitespace_code_raises_valueerror(self, mock_client_class):
         """Test that whitespace-only code raises ValueError."""
         mock_client_instance = Mock()
@@ -420,7 +420,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Authorization code is required"):
             client.get_tokens("   ", "https://app.com/callback", "code_verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_none_code_raises_valueerror(self, mock_client_class):
         """Test that None code raises ValueError."""
         mock_client_instance = Mock()
@@ -431,7 +431,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Authorization code is required"):
             client.get_tokens(None, "https://app.com/callback", "code_verifier")  # type: ignore
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_empty_redirect_uri_raises_valueerror(self, mock_client_class):
         """Test that empty redirect_uri raises ValueError."""
         mock_client_instance = Mock()
@@ -442,7 +442,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Redirect URI is required"):
             client.get_tokens("auth_code", "", "code_verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_whitespace_redirect_uri_raises_valueerror(self, mock_client_class):
         """Test that whitespace-only redirect_uri raises ValueError."""
         mock_client_instance = Mock()
@@ -453,7 +453,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Redirect URI is required"):
             client.get_tokens("auth_code", "   ", "code_verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_none_redirect_uri_raises_valueerror(self, mock_client_class):
         """Test that None redirect_uri raises ValueError."""
         mock_client_instance = Mock()
@@ -464,7 +464,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Redirect URI is required"):
             client.get_tokens("auth_code", None, "code_verifier")  # type: ignore
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_empty_code_verifier_raises_valueerror(self, mock_client_class):
         """Test that empty code_verifier raises ValueError."""
         mock_client_instance = Mock()
@@ -475,7 +475,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Code verifier is required"):
             client.get_tokens("auth_code", "https://app.com/callback", "")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_whitespace_code_verifier_raises_valueerror(self, mock_client_class):
         """Test that whitespace-only code_verifier raises ValueError."""
         mock_client_instance = Mock()
@@ -486,7 +486,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Code verifier is required"):
             client.get_tokens("auth_code", "https://app.com/callback", "   ")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_none_code_verifier_raises_valueerror(self, mock_client_class):
         """Test that None code_verifier raises ValueError."""
         mock_client_instance = Mock()
@@ -497,7 +497,7 @@ class TestWristbandApiClientGetTokens:
         with pytest.raises(ValueError, match="Code verifier is required"):
             client.get_tokens("auth_code", "https://app.com/callback", None)  # type: ignore
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_invalid_grant_error(self, mock_client_class):
         """Test handling of invalid_grant error."""
         mock_response = Mock()
@@ -519,7 +519,7 @@ class TestWristbandApiClientGetTokens:
         assert exc_info.value.get_error() == "invalid_grant"
         assert exc_info.value.get_error_description() == "Authorization code has expired"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_invalid_grant_error_no_description(self, mock_client_class):
         """Test handling of invalid_grant error without description."""
         mock_response = Mock()
@@ -538,7 +538,7 @@ class TestWristbandApiClientGetTokens:
         assert exc_info.value.get_error() == "invalid_grant"
         assert exc_info.value.get_error_description() == "Invalid grant"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_other_oauth_error(self, mock_client_class):
         """Test handling of other OAuth errors."""
         mock_response = Mock()
@@ -560,7 +560,7 @@ class TestWristbandApiClientGetTokens:
         assert exc_info.value.get_error() == "invalid_client"
         assert exc_info.value.get_error_description() == "Client authentication failed"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_error_no_description(self, mock_client_class):
         """Test handling of OAuth error without description."""
         mock_response = Mock()
@@ -579,7 +579,7 @@ class TestWristbandApiClientGetTokens:
         assert exc_info.value.get_error() == "invalid_request"
         assert exc_info.value.get_error_description() == "Unknown error"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_unknown_error_format(self, mock_client_class):
         """Test handling of unknown error format."""
         mock_response = Mock()
@@ -602,7 +602,7 @@ class TestWristbandApiClientGetTokens:
 class TestWristbandApiClientGetUserinfo:
     """Test cases for get_userinfo method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_success(self, mock_client_class):
         """Test successful userinfo retrieval with claim mapping."""
         mock_response = Mock()
@@ -643,11 +643,11 @@ class TestWristbandApiClientGetUserinfo:
         assert result.given_name == "Test"
         assert result.family_name == "User"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_http_error(self, mock_client_class):
         """Test handling of HTTP errors in userinfo."""
         mock_response = Mock()
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             "401 Unauthorized", request=Mock(), response=mock_response
         )
 
@@ -663,7 +663,7 @@ class TestWristbandApiClientGetUserinfo:
 
         assert exc_info.value.get_error() == "unexpected_error"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_minimal_claims(self, mock_client_class):
         """Test userinfo with minimal required claims."""
         mock_response = Mock()
@@ -691,7 +691,7 @@ class TestWristbandApiClientGetUserinfo:
         assert result.email is None
         assert result.full_name is None
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_roles(self, mock_client_class):
         """Test userinfo with roles scope."""
         mock_response = Mock()
@@ -722,7 +722,7 @@ class TestWristbandApiClientGetUserinfo:
         assert result.roles[0].name == "app:admin"
         assert result.roles[0].display_name == "Admin"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_custom_claims(self, mock_client_class):
         """Test userinfo with custom claims."""
         mock_response = Mock()
@@ -748,7 +748,7 @@ class TestWristbandApiClientGetUserinfo:
         assert result.custom_claims["department"] == "Engineering"
         assert result.custom_claims["employee_id"] == "EMP123"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_json_decode_error(self, mock_client_class):
         """Test JSON decode error in userinfo endpoint."""
         mock_response = Mock()
@@ -772,7 +772,7 @@ class TestWristbandApiClientGetUserinfo:
 class TestWristbandApiClientRefreshToken:
     """Test cases for refresh_token method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_success(self, mock_client_class):
         """Test successful token refresh."""
         mock_response = Mock()
@@ -804,7 +804,7 @@ class TestWristbandApiClientRefreshToken:
         assert result.access_token == "new_access_123"
         assert result.refresh_token == "new_refresh_123"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_invalid_grant_error(self, mock_client_class):
         """Test handling of invalid_grant error during refresh."""
         mock_response = Mock()
@@ -826,7 +826,7 @@ class TestWristbandApiClientRefreshToken:
         assert exc_info.value.get_error() == "invalid_grant"
         assert exc_info.value.get_error_description() == "Refresh token is invalid or expired"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_invalid_grant_no_description(self, mock_client_class):
         """Test handling of invalid_grant error without description."""
         mock_response = Mock()
@@ -844,13 +844,13 @@ class TestWristbandApiClientRefreshToken:
 
         assert exc_info.value.get_error_description() == "Invalid grant"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_http_error_fallback(self, mock_client_class):
         """Test that HTTP errors are raised when not invalid_grant."""
         mock_response = Mock()
         mock_response.status_code = 500
         mock_response.json.return_value = {"error": "server_error", "error_description": "Internal server error"}
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             "500 Internal Server Error", request=Mock(), response=mock_response
         )
 
@@ -860,13 +860,13 @@ class TestWristbandApiClientRefreshToken:
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             client.refresh_token("refresh_token_123")
 
         # A 5xx is transient, so the request is retried up to the max attempts before failing.
         assert mock_client_instance.post.call_count == MAX_API_RETRY_ATTEMPTS
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_non_200_status_code(self, mock_client_class):
         """Test handling of non-200 status codes that aren't invalid_grant."""
         mock_response = Mock()
@@ -875,7 +875,7 @@ class TestWristbandApiClientRefreshToken:
             "error": "invalid_client",
             "error_description": "Client authentication failed",
         }
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             "401 Unauthorized", request=Mock(), response=mock_response
         )
 
@@ -885,14 +885,14 @@ class TestWristbandApiClientRefreshToken:
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             client.refresh_token("refresh_token_123")
 
 
 class TestWristbandApiClientRevokeRefreshToken:
     """Test cases for revoke_refresh_token method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_revoke_refresh_token_success(self, mock_client_class):
         """Test successful token revocation."""
         mock_response = Mock()
@@ -914,12 +914,12 @@ class TestWristbandApiClientRevokeRefreshToken:
         )
         mock_response.raise_for_status.assert_called_once()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_revoke_refresh_token_http_error(self, mock_client_class):
         """Test handling of HTTP errors during revocation."""
         mock_response = Mock()
         mock_response.status_code = 400
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             "400 Bad Request", request=Mock(), response=mock_response
         )
 
@@ -929,12 +929,12 @@ class TestWristbandApiClientRevokeRefreshToken:
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             client.revoke_refresh_token("invalid_token")
 
         mock_response.raise_for_status.assert_called_once()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_revoke_refresh_token_returns_none(self, mock_client_class):
         """Test that revoke_refresh_token returns None on success."""
         mock_response = Mock()
@@ -949,7 +949,7 @@ class TestWristbandApiClientRevokeRefreshToken:
 
         assert result is None
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_revoke_refresh_token_with_empty_token(self, mock_client_class):
         """Test revocation with empty token (should still make request)."""
         mock_response = Mock()
@@ -973,35 +973,35 @@ class TestWristbandApiClientRevokeRefreshToken:
 class TestWristbandApiClientNetworkErrors:
     """Test cases for network and connection errors."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_network_timeout_error(self, mock_client_class):
         """Test handling of network timeout errors."""
         mock_client_instance = Mock()
-        mock_client_instance.post.side_effect = httpx.RequestError("Connection timeout")
+        mock_client_instance.post.side_effect = httpx2.RequestError("Connection timeout")
         mock_client_class.return_value = mock_client_instance
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.RequestError, match="Connection timeout"):
+        with pytest.raises(httpx2.RequestError, match="Connection timeout"):
             client.get_tokens("code", "uri", "verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_connection_error(self, mock_client_class):
         """Test handling of connection errors."""
         mock_client_instance = Mock()
-        mock_client_instance.post.side_effect = httpx.ConnectError("Connection failed")
+        mock_client_instance.post.side_effect = httpx2.ConnectError("Connection failed")
         mock_client_class.return_value = mock_client_instance
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.ConnectError, match="Connection failed"):
+        with pytest.raises(httpx2.ConnectError, match="Connection failed"):
             client.get_tokens("code", "uri", "verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_read_timeout_error(self, mock_client_class):
         """Test handling of read timeout errors."""
         mock_client_instance = Mock()
-        mock_client_instance.get.side_effect = httpx.ReadTimeout("Read timeout")
+        mock_client_instance.get.side_effect = httpx2.ReadTimeout("Read timeout")
         mock_client_class.return_value = mock_client_instance
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
@@ -1017,7 +1017,7 @@ class TestWristbandApiClientNetworkErrors:
 class TestWristbandApiClientEdgeCases:
     """Test edge cases and error conditions."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_json_decode_error_handling(self, mock_client_class):
         """Test that an error response with a non-JSON body surfaces as a WristbandError.
 
@@ -1043,7 +1043,7 @@ class TestWristbandApiClientEdgeCases:
         # A 4xx is not retryable, so only one request should have been made.
         assert mock_client_instance.post.call_count == 1
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_malformed_token_response(self, mock_client_class):
         """Test handling of malformed token response from WristbandTokenResponse.from_api_response."""
         mock_response = Mock()
@@ -1063,7 +1063,7 @@ class TestWristbandApiClientEdgeCases:
         with pytest.raises(KeyError):
             client.get_tokens("code", "uri", "verifier")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_userinfo_json_decode_error(self, mock_client_class):
         """Test JSON decode error in userinfo endpoint."""
         mock_response = Mock()
@@ -1083,7 +1083,7 @@ class TestWristbandApiClientEdgeCases:
         assert exc_info.value.get_error() == "unexpected_error"
         assert "Invalid JSON" in exc_info.value.get_error_description()
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_unicode_handling_in_credentials(self, mock_client_class):
         """Test that unicode characters in credentials are handled properly."""
         mock_client_instance = Mock()
@@ -1103,7 +1103,7 @@ class TestWristbandApiClientEdgeCases:
         decoded_credentials = base64.b64decode(encoded_credentials).decode("utf-8")
         assert decoded_credentials == f"{client_id}:{client_secret}"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_with_unicode_token(self, mock_client_class):
         """Test refresh token with unicode characters."""
         mock_response = Mock()
@@ -1133,7 +1133,7 @@ class TestWristbandApiClientEdgeCases:
 
         assert result.access_token == "access_测试"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_very_long_token_handling(self, mock_client_class):
         """Test handling of very long tokens."""
         mock_response = Mock()
@@ -1158,7 +1158,7 @@ class TestWristbandApiClientEdgeCases:
         assert len(result.access_token) == 2000
         assert len(result.refresh_token) == 2000
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_complex_custom_claims(self, mock_client_class):
         """Test userinfo with complex nested custom claims."""
         mock_response = Mock()
@@ -1219,7 +1219,7 @@ class TestWristbandApiClientEdgeCases:
         assert result.custom_claims["permissions"]["nested"]["level2"]["level3"] == "deep_value"
         assert result.custom_claims["metadata"]["tags"] == ["vip", "enterprise", "premium"]
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_all_profile_scope_claims(self, mock_client_class):
         """Test userinfo with all profile scope claims mapped correctly."""
         mock_response = Mock()
@@ -1272,7 +1272,7 @@ class TestWristbandApiClientEdgeCases:
         assert result.locale == "en-US"
         assert result.updated_at == 1640995200
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_with_email_and_phone_scopes(self, mock_client_class):
         """Test userinfo with email and phone scope claims."""
         mock_response = Mock()
@@ -1303,7 +1303,7 @@ class TestWristbandApiClientEdgeCases:
         assert result.phone_number == "+14155551234"
         assert result.phone_number_verified is False
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_empty_error_response(self, mock_client_class):
         """Test handling of empty error response."""
         mock_response = Mock()
@@ -1322,7 +1322,7 @@ class TestWristbandApiClientEdgeCases:
         assert exc_info.value.get_error() == "unknown_error"
         assert exc_info.value.get_error_description() == "Unknown error"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_partial_error_response(self, mock_client_class):
         """Test handling of partial error response with only error field."""
         mock_response = Mock()
@@ -1341,7 +1341,7 @@ class TestWristbandApiClientEdgeCases:
         assert exc_info.value.get_error() == "invalid_request"
         assert exc_info.value.get_error_description() == "Unknown error"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_error_response_with_null_values(self, mock_client_class):
         """Test handling of error response with null values."""
         mock_response = Mock()
@@ -1364,7 +1364,7 @@ class TestWristbandApiClientEdgeCases:
 class TestWristbandApiClientIntegration:
     """Integration tests for WristbandApiClient methods working together."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_full_oauth_flow_success(self, mock_client_class):
         """Test complete OAuth flow: get tokens -> get userinfo -> refresh -> revoke."""
         # Setup mock responses
@@ -1449,7 +1449,7 @@ class TestWristbandApiClientIntegration:
         assert mock_client_instance.post.call_count == 3
         assert mock_client_instance.get.call_count == 1
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_error_handling_consistency(self, mock_client_class):
         """Test that error handling is consistent across methods."""
         mock_client_instance = Mock()
@@ -1467,7 +1467,7 @@ class TestWristbandApiClientIntegration:
         with pytest.raises(ValueError):
             client.get_tokens("code", "uri", "")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_headers_consistency(self, mock_client_class):
         """Test that headers are consistent across the client."""
         mock_client_instance = Mock()
@@ -1484,7 +1484,7 @@ class TestWristbandApiClientIntegration:
         # Headers should be the same instance used in requests
         assert len(client.headers) == 2
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_client_state_isolation(self, mock_client_class):
         """Test that multiple client instances don't interfere with each other."""
         mock_client_instance = Mock()
@@ -1500,7 +1500,7 @@ class TestWristbandApiClientIntegration:
         client1.headers["X-Custom"] = "test"
         assert "X-Custom" not in client2.headers
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_comprehensive_parameter_validation(self, mock_client_class):
         """Test all parameter validation scenarios comprehensively."""
         mock_client_instance = Mock()
@@ -1524,7 +1524,7 @@ class TestWristbandApiClientIntegration:
 class TestWristbandApiClientDocumentationExamples:
     """Test cases that match the examples in the documentation."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_documentation_example_flow(self, mock_client_class):
         """Test the exact flow shown in the class documentation."""
         # Setup responses as shown in documentation
@@ -1573,7 +1573,7 @@ class TestWristbandApiClientDocumentationExamples:
         assert user_info.email == "user@example.com"
         assert user_info.full_name == "Test User"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_invalid_grant_documentation_example(self, mock_client_class):
         """Test the InvalidGrantError example from documentation."""
         mock_response = Mock()
@@ -1603,13 +1603,13 @@ class TestWristbandApiClientDocumentationExamples:
 
 
 def _mock_response(status_code: int, json_data: dict = None) -> Mock:
-    """Build a mock httpx.Response whose raise_for_status() behaves like the real thing."""
+    """Build a mock httpx2.Response whose raise_for_status() behaves like the real thing."""
     mock_response = Mock()
     mock_response.status_code = status_code
     if json_data is not None:
         mock_response.json.return_value = json_data
     if status_code >= 400:
-        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        mock_response.raise_for_status.side_effect = httpx2.HTTPStatusError(
             f"{status_code} error", request=Mock(), response=mock_response
         )
     else:
@@ -1620,7 +1620,7 @@ def _mock_response(status_code: int, json_data: dict = None) -> Mock:
 class TestWristbandApiClientRetryBehavior:
     """Test cases for automatic retry of transient failures."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_200 = _mock_response(
             200,
@@ -1641,7 +1641,7 @@ class TestWristbandApiClientRetryBehavior:
         assert isinstance(result, SdkConfiguration)
         assert mock_client_instance.get.call_count == 3
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_sdk_configuration_does_not_retry_on_4xx(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.get.return_value = _mock_response(404)
@@ -1654,7 +1654,7 @@ class TestWristbandApiClientRetryBehavior:
 
         assert mock_client_instance.get.call_count == 1
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_200 = _mock_response(
             200,
@@ -1678,7 +1678,7 @@ class TestWristbandApiClientRetryBehavior:
         assert isinstance(result, WristbandTokenResponse)
         assert mock_client_instance.post.call_count == 3
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_exhausts_retries_on_persistent_5xx(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(
@@ -1695,7 +1695,7 @@ class TestWristbandApiClientRetryBehavior:
         assert exc_info.value.get_error() == "server_error"
         assert exc_info.value.get_error_description() == "Down for maintenance"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_does_not_retry_on_4xx(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(
@@ -1710,7 +1710,7 @@ class TestWristbandApiClientRetryBehavior:
 
         assert mock_client_instance.post.call_count == 1
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_userinfo_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_200 = _mock_response(
             200,
@@ -1733,7 +1733,7 @@ class TestWristbandApiClientRetryBehavior:
         assert isinstance(result, UserInfo)
         assert mock_client_instance.get.call_count == 2
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_200 = _mock_response(
             200,
@@ -1757,7 +1757,7 @@ class TestWristbandApiClientRetryBehavior:
         assert isinstance(result, WristbandTokenResponse)
         assert mock_client_instance.post.call_count == 3
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_revoke_refresh_token_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.side_effect = [_mock_response(500), _mock_response(200)]
@@ -1781,7 +1781,7 @@ class TestWristbandApiClientRetryBehavior:
 class TestWristbandApiClientNonJsonErrorBodies:
     """Test cases for error responses that don't carry a JSON body."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_non_json_4xx_body_does_not_crash_and_is_not_retried(self, mock_client_class):
         mock_response = _mock_response(401)
         mock_response.json.side_effect = ValueError("not valid json")
@@ -1799,7 +1799,7 @@ class TestWristbandApiClientNonJsonErrorBodies:
         assert exc_info.value.get_error() == "unknown_error"
         assert exc_info.value.get_error_description() == "Unknown error"
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_refresh_token_non_json_4xx_body_does_not_crash_and_is_not_retried(self, mock_client_class):
         mock_response = _mock_response(400)
         mock_response.json.side_effect = ValueError("not valid json")
@@ -1811,12 +1811,12 @@ class TestWristbandApiClientNonJsonErrorBodies:
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
         # refresh_token surfaces non-invalid_grant errors via raise_for_status()
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             client.refresh_token("refresh123")
 
         assert mock_client_instance.post.call_count == 1
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_get_tokens_non_json_5xx_body_is_still_retried(self, mock_client_class):
         mock_response = _mock_response(500)
         mock_response.json.side_effect = ValueError("not valid json")
@@ -1842,7 +1842,7 @@ class TestWristbandApiClientNonJsonErrorBodies:
 class TestWristbandApiClientValidateTenantCustomDomain:
     """Test cases for the validate_tenant_custom_domain method."""
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_valid(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(200, {"valid": True})
@@ -1858,7 +1858,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
             json={"tenantCustomDomain": "tenant.custom.com"},
         )
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_invalid(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(200, {"valid": False})
@@ -1868,7 +1868,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
 
         assert client.validate_tenant_custom_domain("unverified.custom.com") is False
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_missing_valid_field_defaults_to_false(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(200, {})
@@ -1878,7 +1878,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
 
         assert client.validate_tenant_custom_domain("tenant.custom.com") is False
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_empty_domain_raises_valueerror(self, mock_client_class):
         mock_client_class.return_value = Mock()
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
@@ -1886,7 +1886,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
         with pytest.raises(ValueError, match="Tenant custom domain is required"):
             client.validate_tenant_custom_domain("")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_whitespace_domain_raises_valueerror(self, mock_client_class):
         mock_client_class.return_value = Mock()
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
@@ -1894,7 +1894,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
         with pytest.raises(ValueError, match="Tenant custom domain is required"):
             client.validate_tenant_custom_domain("   ")
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_retries_on_5xx_and_eventually_succeeds(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.side_effect = [_mock_response(500), _mock_response(200, {"valid": True})]
@@ -1905,7 +1905,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
         assert client.validate_tenant_custom_domain("tenant.custom.com") is True
         assert mock_client_instance.post.call_count == 2
 
-    @patch("wristband.django_auth.client.httpx.Client")
+    @patch("wristband.django_auth.client.httpx2.Client")
     def test_validate_tenant_custom_domain_does_not_retry_on_4xx(self, mock_client_class):
         mock_client_instance = Mock()
         mock_client_instance.post.return_value = _mock_response(400, {"message": "invalid_domain_name"})
@@ -1913,7 +1913,7 @@ class TestWristbandApiClientValidateTenantCustomDomain:
 
         client = WristbandApiClient("auth.example.com", "client_id", "client_secret")
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             client.validate_tenant_custom_domain("not a real domain")
 
         assert mock_client_instance.post.call_count == 1

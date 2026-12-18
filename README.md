@@ -10,7 +10,8 @@
   <p align="center">
     <b>
       <a href="https://wristband.dev">Website</a> • 
-      <a href="https://docs.wristband.dev/">Documentation</a>
+      <a href="https://docs.wristband.dev/">Documentation</a> • 
+      <a href="https://docs.wristband.dev/llms.txt">LLMs.txt</a>
     </b>
   </p>
 </div>
@@ -91,7 +92,6 @@ Learn more about Wristband's authentication patterns:
 - [Auth API](#auth-api)
   - [login()](#login)
   - [callback()](#callback)
-  - [create_callback_response()](#create_callback_response)
   - [logout()](#logout)
   - [refresh_token_if_expired()](#refresh_token_if_expired)
 - [Session Management](#session-management)
@@ -137,13 +137,13 @@ On an older version of our SDK? Check out our migration guide:
 
 Before installing, ensure you have:
 
-- [Python](https://www.python.org) ≥ 3.10
-- [Django](https://www.djangoproject.com) ≥ 4.2
+- [Python](https://www.python.org) ≥ 3.11
+- [Django](https://www.djangoproject.com) ≥ 5.2
 - Your preferred package manager (pip, poetry, uv, etc.)
 
 If you are using Django REST Framework, ensure you also have:
 
-- [Django REST Framework](https://www.django-rest-framework.org/) ≥ 3.15.0
+- [Django REST Framework](https://www.django-rest-framework.org/) ≥ 3.18.2
 
 <br/>
 
@@ -231,10 +231,11 @@ This Wristband authentication SDK is unopinionated about how you store and manag
 The encrypted cookie-based session engine provides:
 - **No backend infrastructure required** - Session data is encrypted and stored in cookies
 - **Stateless sessions** - No database or cache lookups needed
-- **Security** - Data is encrypted using AES-256-GCM before storage
+- **Security** - Data is encrypted with Fernet (AES-128-CBC with HMAC-SHA256) before storage, using a key derived from your whole secret with HKDF-SHA256
+- **Server-side expiry** - A session cookie older than `SESSION_COOKIE_AGE` is rejected, even if a copy of it is still being sent
 - **Simplicity** - Works out of the box with no additional setup
 
-Django sessions are enabled by default when you include the required middleware and apps in your settings:
+Django sessions are enabled by default when you include the required middleware and apps in your settings. Use the SDK's `WristbandSessionMiddleware` in place of Django's `SessionMiddleware`. It's Django's `SessionMiddleware` plus `Cache-Control: no-store` and `Pragma: no-cache` headers on every response that saves or destroys the session, including the rolling session saves on authenticated requests, so session state is never cached by a browser or proxy:
 
 ```python
 # your_project/settings.py
@@ -248,7 +249,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    'django.contrib.sessions.middleware.SessionMiddleware',  # Session middleware
+    # Replaces 'django.contrib.sessions.middleware.SessionMiddleware'
+    'wristband.django_auth.sessions.middleware.WristbandSessionMiddleware',
     # ... other middleware
 ]
 ```
@@ -265,12 +267,13 @@ Configure Django to use Wristband's encrypted cookie session engine and set up s
 
 # Wristband encrypted cookie-based sessions (recommended)
 SESSION_ENGINE = 'wristband.django_auth.sessions.backends.encrypted_cookies'
-SESSION_COOKIE_AGE = 3600  # 1 hour of inactivity, adjust as needed
+SESSION_COOKIE_AGE = 3600  # 1 hour of inactivity, adjust as needed (also enforced on the server)
 SESSION_COOKIE_SECURE = True  # IMPORTANT: Set to True in Production!!
 SESSION_COOKIE_HTTPONLY = True  # Prevent JavaScript access to session cookie
 SESSION_COOKIE_SAMESITE = 'Lax'  # Reasonably secure default option
 
-# Session encryption secret (32+ characters recommended)
+# Session encryption secret (at least 32 characters). Use a list of up to 3 secrets to rotate keys:
+# the first secret encrypts, and all of them can decrypt.
 # IMPORTANT: In production, use a strong, randomly-generated secret!
 WRISTBAND_SESSION_SECRET = 'your-secret-key-at-least-32-characters-long'
 ```
@@ -382,18 +385,21 @@ The goal of the Callback View/Endpoint is to receive incoming calls from Wristba
 @require_GET
 def callback_endpoint(request: HttpRequest) -> HttpResponse:
     """Process OAuth callback and create session for authenticated user"""
-    callback_result = wristband_auth.callback(request)
+    callback_result = wristband_auth.callback(
+        request,
+        # Return the URL to send the user to after successful login
+        lambda req, data: data.return_url or "/",
+    )
 
     # For certain edge cases, the SDK will require you to redirect back to login
     if isinstance(callback_result, RedirectRequiredCallbackResult):
-        return wristband_auth.create_callback_response(request, callback_result.redirect_url)
+        return callback_result.response
 
     # The SDK provides a convenience method for storing callback data in your app's session
     session_from_callback(request, callback_result.callback_data)
         
-    # Redirect to your app
-    post_callback_url = callback_result.callback_data.return_url or '/'
-    return wristband_auth.create_callback_response(request, post_callback_url)
+    # Send the user back to your application
+    return callback_result.response
 
 # ...
 ```
@@ -438,7 +444,7 @@ The SDK provides factory methods to create authentication protection that automa
 - ✅ **Validates authentication** - Checks session validity (`request.session.is_authenticated`)
 - ✅ **Refreshes expired tokens** - When both `request.session.refresh_token` and `request.session.expires_at` exist (with up to 3 retry attempts)
 - ✅ **Extends session expiration** - Rolling session window on each authenticated request (regardless of `SESSION_SAVE_EVERY_REQUEST` setting)
-- ✅ **Handles unauthenticated requests** - Redirects to login or returns 401 based on configuration
+- ✅ **Handles unauthenticated requests** - Redirects to login (with a `return_url` so users land back on the page they requested) or returns 401 based on configuration
 
 > **💡 Multiple Auth Strategies Available**
 >
@@ -462,7 +468,8 @@ from wristband.django_auth import (
 wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 
 # These decorator confifgs will enforce an authenticated session. If no session,
-# then it will redirect to the loginUrl configured in your WristbandAuth instance.
+# then it will redirect to the path of the login_url configured in your WristbandAuth instance, on the same host
+# as the request, with the requested URL in the return_url query parameter.
 require_session = wristband_auth.create_auth_decorator(
     strategies=[AuthStrategy.SESSION],
     on_unauthenticated=UnauthenticatedBehavior.REDIRECT,
@@ -502,7 +509,8 @@ from wristband.django_auth import (
 wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 
 # These mixin configs will enforce an authenticated session. If no session,
-# then it will redirect to the loginUrl configured in your WristbandAuth instance.
+# then it will redirect to the path of the login_url configured in your WristbandAuth instance, on the same host
+# as the request, with the requested URL in the return_url query parameter.
 SessionRequiredMixin = wristband_auth.create_auth_mixin(
     strategies=[AuthStrategy.SESSION],
     on_unauthenticated=UnauthenticatedBehavior.REDIRECT,
@@ -563,7 +571,7 @@ class ProtectedAPIView(APIView):
         return Response({"message": "Hello!"})
 ```
 
-> **Note:** DRF authentication classes require `djangorestframework>=3.15.0`. Install with `pip install wristband-django-auth[drf]`.
+> **Note:** DRF authentication classes require `djangorestframework>=3.18.2`. Install with `pip install wristband-django-auth[drf]`.
 
 <br>
 
@@ -576,7 +584,7 @@ API-first applications (SPAs, mobile apps, or apps using Wristband frontend SDKs
 > [!NOTE]
 > This endpoint is required for Wristband frontend SDKs to function. For more details, see the [Wristband Session Management documentation](https://docs.wristband.dev/docs/session-management-backend-server).
 
-Wristband frontend SDKs require a Session Endpoint in your backend to verify authentication status and retrieve session metadata. Use the `get_session_response()` helper to return session data in the format expected by Wristband's frontend SDKs. The response will always include `user_id` and `tenant_id`. You can include additional data for your frontend by customizing the `metadata` parameter (optional), which requires JSON-serializable values. **The response must not be cached**.
+Wristband frontend SDKs require a Session Endpoint in your backend to verify authentication status and retrieve session metadata. Use the `get_session_response()` helper to return session data in the format expected by Wristband's frontend SDKs. The response will always include `user_id` and `tenant_id`. You can include additional data for your frontend by customizing the `metadata` parameter (optional), which requires JSON-serializable values. **The response must not be cached**. `WristbandSessionMiddleware` adds the no-cache headers for you, since the auth check saves the session on every authenticated request.
 
 > **⚠️ Important:**
 > Make sure to protect this endpoint with authentication! Use either the `require_session` decorator or `SessionRequiredMixin` class.
@@ -597,10 +605,7 @@ from your_app.wristband import require_session
 def session_endpoint(request: HttpRequest) -> JsonResponse:
     """Session endpoint for Wristband frontend SDKs"""
     session_data = get_session_response(request, metadata={'foo': 'bar'})
-    response = JsonResponse(session_data)
-    response['Cache-Control'] = 'no-store'
-    response['Pragma'] = 'no-cache'
-    return response
+    return JsonResponse(session_data)
 ```
 
 **Class-Based View:**
@@ -619,10 +624,7 @@ class SessionEndpoint(SessionRequiredMixin, View):
     
     def get(self, request: HttpRequest) -> JsonResponse:
         session_data = get_session_response(request, metadata={'foo': 'bar'})
-        response = JsonResponse(session_data)
-        response['Cache-Control'] = 'no-store'
-        response['Pragma'] = 'no-cache'
-        return response
+        return JsonResponse(session_data)
 ```
 
 The Session Endpoint returns JSON to your frontend:
@@ -648,9 +650,7 @@ The Session Endpoint returns JSON to your frontend:
 
 Some applications require the frontend to make direct API calls to Wristband or other protected services using the user's access token. The Token Endpoint provides a secure way for your frontend to retrieve the current access token and its expiration time without exposing it in the session cookie or browser storage.
 
-Use the `get_token_response()` helper to return token data in the format expected by Wristband's frontend SDKs. **The response must not be cached**.
-
-Create a protected token endpoint that returns the access token and expiration data. **The response must not be cached**.
+Use the `get_token_response()` helper to return token data in the format expected by Wristband's frontend SDKs. **The response must not be cached**. As with the Session Endpoint, `WristbandSessionMiddleware` adds the no-cache headers for you.
 
 > **⚠️ Important:**
 > Make sure to protect this endpoint with authentication! Use the `require_session` decorator or `SessionRequiredMixin` class.
@@ -671,10 +671,7 @@ from your_app.wristband import require_session
 def token_view(request: HttpRequest) -> JsonResponse:
     """Token endpoint for frontend access token retrieval"""
     token_data = get_token_response(request)
-    response = JsonResponse(token_data)
-    response['Cache-Control'] = 'no-store'
-    response['Pragma'] = 'no-cache'
-    return response
+    return JsonResponse(token_data)
 ```
 
 **Class-Based View:**
@@ -693,10 +690,7 @@ class TokenView(SessionRequiredMixin, View):
     
     def get(self, request: HttpRequest) -> JsonResponse:
         token_data = get_token_response(request)
-        response = JsonResponse(token_data)
-        response['Cache-Control'] = 'no-store'
-        response['Pragma'] = 'no-cache'
-        return response
+        return JsonResponse(token_data)
 ```
 
 The Token Endpoint returns JSON to your frontend:
@@ -978,14 +972,14 @@ Refer to the [OWASP CSRF Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsh
 
 #### Register CSRF Middleware
 
-Enable CsrfViewMiddleware in your Django settings, and <ins>ensure it comes after SessionMiddleware but before AuthMiddleware</ins>. This ensures CSRF tokens are properly validated and synchronized with user sessions during the authentication process.
+Enable CsrfViewMiddleware in your Django settings, and <ins>ensure it comes after WristbandSessionMiddleware but before AuthMiddleware</ins>. This ensures CSRF tokens are properly validated and synchronized with user sessions during the authentication process.
 
 ```python
 # your_project/settings.py
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'django.contrib.sessions.middleware.SessionMiddleware',
+    'wristband.django_auth.sessions.middleware.WristbandSessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',  # <-- CSRF middleware
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -1039,18 +1033,21 @@ from django.middleware.csrf import get_token
 @require_GET
 def callback_endpoint(request: HttpRequest) -> HttpResponse:
     """Process OAuth callback and create session for authenticated user"""
-    callback_result = wristband_auth.callback(request)
+    callback_result = wristband_auth.callback(
+        request,
+        # Return the URL to send the user to after successful login
+        lambda req, data: data.return_url or "/",
+    )
 
     if isinstance(callback_result, RedirectRequiredCallbackResult):
-        return wristband_auth.create_callback_response(request, callback_result.redirect_url)
+        return callback_result.response
 
     session_from_callback(request, callback_result.callback_data)
     
     # Generate CSRF token and cookie
     get_token(request)  # <-- Add this!
     
-    post_callback_url = callback_result.callback_data.return_url or '/'
-    return wristband_auth.create_callback_response(request, post_callback_url)
+    return callback_result.response
 ```
 
 #### Automatic CSRF Token Refresh
@@ -1177,7 +1174,7 @@ AUTHENTICATION_BACKENDS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'django.contrib.sessions.middleware.SessionMiddleware',
+    'wristband.django_auth.sessions.middleware.WristbandSessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
 
@@ -1241,10 +1238,14 @@ from .wristband import wristband_auth
 @require_GET
 def callback_endpoint(request: HttpRequest) -> HttpResponse:
     """Process OAuth callback and sync with Django User"""
-    callback_result = wristband_auth.callback(request)
+    callback_result = wristband_auth.callback(
+        request,
+        # Return the URL to send the user to after successful login
+        lambda req, data: data.return_url or "/",
+    )
 
     if isinstance(callback_result, RedirectRequiredCallbackResult):
-        return wristband_auth.create_callback_response(request, callback_result.redirect_url)
+        return callback_result.response
 
     session_from_callback(request, callback_result.callback_data)
 
@@ -1253,8 +1254,7 @@ def callback_endpoint(request: HttpRequest) -> HttpResponse:
     login(request, user)
 
     get_token(request)
-    post_callback_url = callback_result.callback_data.return_url or "/"
-    return wristband_auth.create_callback_response(request, post_callback_url)
+    return callback_result.response
 ```
 
 <br>
@@ -1711,6 +1711,16 @@ When a tenant can be resolved, such as when a user navigates directly to a Tenan
 > validation API. If the value is not a valid tenant custom domain for your application, it is ignored and
 > skipped over during evaluation, and the SDK continues on to the next entry in the precedence order above.
 
+> [!NOTE]
+> Tenant names and tenant custom domains become part of the host of the Wristband URL, so the SDK checks their
+> format first. A tenant name (from the subdomain, the `tenant_name` query parameter, or `default_tenant_name`)
+> must be a single DNS label: letters, digits, and hyphens, up to 63 characters, not starting or ending with a
+> hyphen. A tenant custom domain (from the `tenant_custom_domain` query parameter or `default_tenant_custom_domain`)
+> must be a valid domain name with no port, path, or other URL parts. A value that fails the check is ignored, as if
+> it wasn't passed. For example, `https://yourapp.io/auth/login?tenant_name=evil.com%23` can't send users to
+> `evil.com`. A `tenant_custom_domain` query parameter that fails the check is skipped without calling the tenant
+> custom domain validation API.
+
 #### Tenant Name Query Param
 
 If your application does not wish to utilize subdomains for each tenant, you can pass the `tenant_name` query parameter to your Login Endpoint, and the SDK will be able to make the appropriate redirection to the Wristband Authorize Endpoint.
@@ -1850,6 +1860,8 @@ GET https://customer01.yourapp.io/auth/login?return_url=https://customer01.youra
 
 The return URL is stored in the Login State Cookie, and it is available to you in your Callback Endpoint after the SDK's `callback()` method is done executing. You can choose to send users to that return URL (if necessary). The Login Config takes precedence over the query parameter in the event a value is provided for both.
 
+There's no length limit on the return URL, with one exception. When `login()` redirects to the Application-Level Login (Tenant Discovery) Page, the return URL is passed in that page's `state` query parameter, which Wristband limits to 512 characters. A return URL over 512 characters is left out of that redirect. The length is checked before URL encoding, since Wristband checks the decoded value.
+
 ##### Return URL Validation
 
 To prevent open redirects, `callback()` validates the return URL before including it in the callback data. A return URL that fails validation is left out of the callback data, and the flow continues without it:
@@ -1867,20 +1879,26 @@ To prevent open redirects, `callback()` validates the return URL before includin
 ### callback()
 
 ```python
-def callback(self, request: HttpRequest) -> CallbackResult:
+def callback(
+    self,
+    request: HttpRequest,
+    resolve_redirect_url: Callable[[HttpRequest, CallbackData], str],
+) -> CallbackResult:
 ```
 
 | Parameter | Type | Required | Description |
 | --------- | ---- | -------- | ----------- |
 | request | HttpRequest | Yes | The Django request object. |
-
-After a user authenticates on the Tenant-Level Login Page, Wristband will redirect to your Django Callback Endpoint with an authorization code which can be used to exchange for an access token.
+| resolve_redirect_url | Callable | Yes | A function that receives the request and the callback data, and returns the URL to send the user to after a successful login. |
 
 ```python
-callback_result: CallbackResult = wristband_auth.callback(request)
+callback_result: CallbackResult = wristband_auth.callback(
+    request,
+    lambda req, data: data.return_url or "<your_app_home_url>",
+)
 ```
 
-It will also pass the state parameter that was generated during the Login Endpoint.
+After a user authenticates on the Tenant-Level Login Page, Wristband will redirect to your Django Callback Endpoint with an authorization code which can be used to exchange for an access token. It will also pass the state parameter that was generated during the Login Endpoint.
 
 ```sh
 GET https://customer01.yourapp.io/auth/callback?state=f983yr893hf89ewn0idjw8e9f&code=shcsh90jf9wc09j9w0jewc
@@ -1888,14 +1906,30 @@ GET https://customer01.yourapp.io/auth/callback?state=f983yr893hf89ewn0idjw8e9f&
 
 The SDK will validate that the incoming state matches the Login State Cookie, and then it will call the Wristband Token Endpoint to exchange the authorizaiton code for JWTs. Lastly, it will call the Wristband Userinfo Endpoint to get any user data as specified by the `scopes` in your SDK configuration.
 
-The callback method returns a discriminated union type `CallbackResult` that indicates whether the callback succeeded or requires a redirect:
+The second argument, `resolve_redirect_url`, is a function that receives the request and the callback data, and returns the URL to send the user to after a successful login. The SDK sets that URL as the redirect location on the `response` in the `CallbackResult`.
+
+- It only runs when the callback completes successfully.
+- The URL can be absolute or a relative path (e.g. `/home`). A relative path is sent as-is in the `Location` header, and the browser resolves it against the URL it requested.
+- Returning an empty value raises a `TypeError`.
+
+For example, a resolver that sends new users to an onboarding page:
+
+```python
+def resolve_redirect_url(request: HttpRequest, data: CallbackData) -> str:
+    has_onboarded = Profile.objects.filter(user_id=data.user_info.user_id, onboarded=True).exists()
+    return (data.return_url or "/home") if has_onboarded else "/onboarding"
+
+callback_result = wristband_auth.callback(request, resolve_redirect_url)
+```
+
+The callback method returns a discriminated union type `CallbackResult` that indicates whether the callback succeeded or requires a redirect. Both variants contain a ready-made redirect response with the Login State Cookie already cleared:
 
 **CallbackResult Variants:**
 
 | Type | Description | Fields |
 | ---- | ----------- | ------ |
-| `CompletedCallbackResult` | Callback successfully completed with authentication data | <ul><li>`type` (always `CallbackResultType.COMPLETED`)</li><li>`callback_data`</li></ul> |
-| `RedirectRequiredCallbackResult` | Redirect required to retry authentication | <ul><li>`type` (always `CallbackResultType.REDIRECT_REQUIRED`)</li><li>`redirect_url`</li><li>`reason`</li></ul> |
+| `CompletedCallbackResult` | Callback successfully completed with authentication data | <ul><li>`type` (always `CallbackResultType.COMPLETED`)</li><li>`callback_data`</li><li>`response`</li></ul> |
+| `RedirectRequiredCallbackResult` | Redirect required to retry authentication | <ul><li>`type` (always `CallbackResultType.REDIRECT_REQUIRED`)</li><li>`reason`</li><li>`response`</li></ul> |
 
 **All Possible CallbackResult Fields:**
 
@@ -1903,8 +1937,8 @@ The callback method returns a discriminated union type `CallbackResult` that ind
 | -------------------- | ---- | ----------- |
 | type | `CallbackResultType`  | Enum representing the type of the callback result. |
 | callback_data | `CallbackData` | The callback data received after authentication (`COMPLETED` result only). |
-| redirect_url | str | A URL that you need to redirect to (`REDIRECT_REQUIRED` result only). For some edge cases, the SDK will require a redirect to restart the login flow. |
-| reason | `CallbackFailureReason` | Specific reason why the callback failed and requires redirect (`REDIRECT_REQUIRED` result only) |
+| reason | `CallbackFailureReason` | Specific reason why the callback failed and requires redirect (`REDIRECT_REQUIRED` result only). |
+| response | HttpResponse | The redirect response your Callback View should return. For a `COMPLETED` result, it redirects to the URL returned by `resolve_redirect_url`, and the session you create with `session_from_callback()` is saved onto it by Django's session middleware. For a `REDIRECT_REQUIRED` result, it redirects to your Login Endpoint, and your Callback View should return it as-is, without creating a session or doing any other processing. |
 
 <br>
 
@@ -1924,7 +1958,7 @@ When a redirect is required, the `reason` field indicates why the callback faile
 | Value | Description |
 | ------ | ----------- |
 | `MISSING_LOGIN_STATE` | Login state cookie was not found (cookie expired or bookmarked callback URL) |
-| `INVALID_LOGIN_STATE` | Login state validation failed (possible CSRF attack or cookie tampering) |
+| `INVALID_LOGIN_STATE` | Login state validation failed: the Login State Cookie can't be decrypted (tampered with, or encrypted with a different secret), is older than 1 hour, or doesn't match the `state` query parameter (possible CSRF attack or cookie tampering) |
 | `LOGIN_REQUIRED` | Wristband returned a login_required error (session expired or max_age elapsed) |
 | `INVALID_GRANT` | Authorization code was invalid, expired, or already used |
 
@@ -1988,20 +2022,19 @@ When the callback returns a `COMPLETED` result, all of the token and userinfo da
 
 <br>
 
-#### Handling Callback Results
+#### Redirect Responses
 
-Regardless of the result type (`COMPLETED` and `REDIRECT_REQUIRED`), you should call `create_callback_response()` to produce the appropriate redirect response with all required headers set.
-
-There are edge cases where a redirect URL is returned by the SDK. The following are edge cases where this occurs:
+There are certain scenarios where, instead of callback data, the SDK returns a `RedirectRequiredCallbackResult` whose `response` redirects to your Login Endpoint. The following are edge cases where this occurs:
 
 - The Login State Cookie is missing by the time Wristband redirects back to the Callback Endpoint.
+- The Login State Cookie can't be decrypted (tampered with, or encrypted with a different secret), or is older than 1 hour, even if the browser still sent it.
 - The `state` query parameter sent from Wristband to your Callback Endpoint does not match the Login State Cookie.
-- Wristband sends an `error` query parameter to your Callback Endpoint, and it is an expected error type that the SDK knows how to resolve.
+- Wristband sends a `login_required` error to your Callback Endpoint via the `error` query parameter.
+- The authorization code is invalid or expired when exchanging it for tokens (`invalid_grant`).
 
-The location of where the user gets redirected to in these scenarios depends on if the application is using tenant subdomains and if the SDK is able to determine which tenant the user is currently attempting to log in to. The resolution happens in the following order:
+In all of these cases, the redirect points back to your Django Login Endpoint for the same tenant, so a new login can start. If your application uses tenant subdomains, the tenant subdomain is used in the URL. Otherwise, the tenant is passed via the `tenant_name` query parameter. If a tenant custom domain was used, it is included via the `tenant_custom_domain` query parameter. The result also includes a `reason` field indicating which case occurred, and `resolve_redirect_url` is not called.
 
-1. If the tenant domain can be determined, then the user will get redirected back to your Django Login Endpoint.
-2. Otherwise, the user will be sent to the Wristband-hosted Application-Level Login (Tenant Discovery) Page.
+In these events, your Callback View should return the `response` as-is.
 
 <br>
 
@@ -2026,33 +2059,7 @@ The error types that get automatically resolved in the SDK are:
 
 For all other error types, the SDK will throw a `WristbandError` object (containing the error and description) that your application can catch and handle. Most errors come from SDK configuration issues during development that should be addressed before release to production.
 
-<br>
-
-### create_callback_response()
-
-```python
-def create_callback_response(self, request: HttpRequest, redirect_url: str) -> HttpResponse:
-```
-
-| Parameter | Type | Required | Description |
-| --------- | ---- | -------- | ----------- |
-| request | HttpRequest | Yes | The Django request object. |
-| redirect_url | str | Yes | The URL to redirect the user to after authentication completes. |
-
-Your Callback Endpoint will call `create_callback_response()` after the `callback()` method is finished in order to complete the authentication flow. This will return a Django response object with the appropriate response headers and cookie handling set.
-
-```python
-callback_result: CallbackResult = wristband_auth.callback(request)
-
-# Handle redirect required scenario
-if isinstance(callback_result, RedirectRequiredCallbackResult):
-    return wristband_auth.create_callback_response(request, callback_result.redirect_url)
-
-# Create session before returning response
-session.from_callback(callback_result.callback_data)
-post_callback_url = callback_result.callback_data.return_url or "<your_app_home_url>"
-return wristband_auth.create_callback_response(request, post_callback_url)
-```
+The SDK only acts on the `error` query parameter after it verifies the Login State Cookie and the `state` query parameter, so a request that doesn't belong to a login started by your Login Endpoint never reaches error handling. If the cookie is missing, invalid, or doesn't match, `callback()` returns `MISSING_LOGIN_STATE` or `INVALID_LOGIN_STATE` instead.
 
 <br>
 
@@ -2087,9 +2094,9 @@ This method can also take an optional `LogoutConfig` argument:
 
 | LogoutConfig Field | Type | Required | Description |
 | ------------------ | ---- | -------- | ----------- |
-| redirect_url | Optional[str] | No | Optional URL that Wristband will redirect to after the logout operation has completed. This will also take precedence over the `custom_application_login_page_url` (if specified) in the SDK AuthConfig if the tenant domain cannot be determined when attempting to redirect to the Wristband Logout Endpoint. |
+| redirect_url | Optional[str] | No | Optional URL that Wristband will redirect to after the logout operation has completed. It's URL-encoded in the Wristband Logout URL. This will also take precedence over the `custom_application_login_page_url` (if specified) in the SDK AuthConfig if the tenant domain cannot be determined when attempting to redirect to the Wristband Logout Endpoint. |
 | refresh_token | Optional[str] | No | The refresh token to revoke. |
-| state | Optional[str] | No | Optional value that will be appended as a query parameter to the resolved logout URL, if provided. Maximum length of 512 characters. |
+| state | Optional[str] | No | Optional value that will be URL-encoded and appended as a query parameter to the resolved logout URL, if provided. Maximum length of 512 characters. A longer value raises a `ValueError` before anything else happens, so the refresh token isn't revoked. |
 | tenant_custom_domain | Optional[str] | No | The tenant custom domain for the tenant that the user belongs to (if applicable). |
 | tenant_name | Optional[str] | No | The name of the tenant the user belongs to. |
 
@@ -2112,6 +2119,11 @@ If none of these resolve a Tenant-Level domain, the SDK redirects users to the `
 > The `tenant_custom_domain` query parameter (#3) is validated against the Wristband tenant custom domain
 > validation API. If the value is not a valid tenant custom domain for your application, it is ignored and
 > skipped over during evaluation, and the SDK continues on to the next entry in the precedence order above.
+
+> [!NOTE]
+> As with `login()`, tenant names and tenant custom domains must pass the format check described in
+> [Which Domains Are Used in the Authorize URL?](#which-domains-are-used-in-the-authorize-url). A value that fails
+> the check is skipped over, and the SDK continues on to the next entry in the precedence order above.
 
 #### Revoking Refresh Tokens
 
@@ -2233,7 +2245,9 @@ token_data: Optional[TokenData] = wristband_auth.refresh_token_if_expired(
 )
 ```
 
-If the `refresh_token_if_expired()` method finds that your token has not expired yet, it will return `None` as the value, which means your auth middleware can simply continue forward as usual.
+If the `refresh_token_if_expired()` method finds that your token has not expired yet, it will return `None` as the value, which means your auth middleware can simply continue forward as usual. The token is treated as expired once the current time reaches `expires_at`, so an `expires_at` of `0` always refreshes. A missing or negative `expires_at` raises a `TypeError`.
+
+If Wristband rejects the refresh token (including an `invalid_grant` error), the method raises a `WristbandError` with the error `invalid_refresh_token`, and the user needs to log in again. Any other failure raises a `WristbandError` with the error `unexpected_error`.
 
 The `TokenData` is defined as follows:
 
@@ -2335,7 +2349,9 @@ def session_from_callback(
 ) -> None:
 ```
 
-Populate Django session from Wristband callback data. Automatically extracts core user and tenant info from callback data and stores it in the session. Optionally merges custom fields.
+Populate Django session from Wristband callback data. Replaces any existing session data, then stores the core user and tenant info from the callback data. Optionally merges custom fields.
+
+Like Django's own `login()`, it calls `request.session.flush()` first, so no fields from an earlier login survive and the session gets a new ID (which blocks session fixation with Django's database and cache session stores). It also calls Django's `rotate_token()` to issue a new CSRF token. If you also call Django's `login()` (see [Integration with Django's Built-in Auth System](#integration-with-djangos-built-in-auth-system)), call it after `session_from_callback()`, so its data isn't cleared.
 
 **Parameters:**
 
@@ -2362,16 +2378,19 @@ from your_app.wristband import wristband_auth
 
 @require_GET
 def callback_endpoint(request: HttpRequest) -> HttpResponse:
-    callback_result = wristband_auth.callback(request)
+    callback_result = wristband_auth.callback(
+        request,
+        # Return the URL to send the user to after successful login
+        lambda req, data: data.return_url or "/",
+    )
     
     if isinstance(callback_result, RedirectRequiredCallbackResult):
-        return wristband_auth.create_callback_response(request, callback_result.redirect_url)
+        return callback_result.response
     
     # Populate session from callback data
     session_from_callback(request, callback_result.callback_data)
     
-    post_callback_url = callback_result.callback_data.return_url or '/'
-    return wristband_auth.create_callback_response(request, post_callback_url)
+    return callback_result.response
 ```
 
 **Example with custom fields included:**
@@ -2445,10 +2464,7 @@ from your_app.wristband import wristband_auth
 def session_endpoint(request: HttpRequest) -> JsonResponse:
     """Session endpoint for Wristband frontend SDKs"""
     session_data = get_session_response(request, metadata={'foo': 'bar'})
-    response = JsonResponse(session_data)
-    response['Cache-Control'] = 'no-store'
-    response['Pragma'] = 'no-cache'
-    return response
+    return JsonResponse(session_data)
 ```
 
 **Response format:**
@@ -2506,10 +2522,7 @@ from your_app.wristband import wristband_auth
 def token_endpoint(request: HttpRequest) -> JsonResponse:
     """Token endpoint for frontend access token retrieval"""
     token_data = get_token_response(request)
-    response = JsonResponse(token_data)
-    response['Cache-Control'] = 'no-store'
-    response['Pragma'] = 'no-cache'
-    return response
+    return JsonResponse(token_data)
 ```
 
 **Response format:**
@@ -2538,7 +2551,19 @@ The SDK supports two authentication strategies that can be used individually or 
 | `AuthStrategy.SESSION` | `"session"` | Validates authentication using Django session data containing Wristband tokens. Automatically refreshes expired access tokens using the refresh token (only if `refresh_token` and `expires_at` exist in session). Refreshes CSRF cookie expiration time if Django's `CsrfViewMiddleware` is enabled (implements rolling sessions). |
 | `AuthStrategy.JWT` | `"jwt"` | Validates authentication using a Wristband JWT bearer token from the Authorization header. Does not use sessions or refresh tokens. Verifies token signature using JWKS from Wristband and validates claims. |
 
-Multiple strategies can be used together, tried in order until one succeeds (e.g., try `SESSION` first, then fall back to `JWT`).
+Multiple strategies can be used together (e.g., `SESSION` first, then `JWT`). Strategies are checked in order, and a strategy is skipped only when the request doesn't carry its credential: no session cookie for `SESSION`, or no `Authorization` header for `JWT`. The first strategy whose credential is present decides the result. If that credential fails (e.g. an expired session, an invalid or expired JWT, or an `Authorization` header that isn't `Bearer <token>`), the request is rejected right away, and later strategies aren't tried. This way, an invalid credential can never be covered up by another one in the same request.
+
+For example, with `strategies=[AuthStrategy.SESSION, AuthStrategy.JWT]`:
+
+| Session cookie | `Authorization` header | Result |
+| -------------- | ---------------------- | ------ |
+| Valid session | None | Authenticated with `SESSION` |
+| None | Valid JWT | `SESSION` is skipped. Authenticated with `JWT` |
+| None | Invalid or expired JWT | Unauthenticated (401 or redirect) |
+| Expired or invalid session | Valid JWT | Unauthenticated. `JWT` isn't tried |
+| None | None | Unauthenticated |
+
+CSRF failures don't reach this check. Django's `CsrfViewMiddleware` returns a 403 before the view runs.
 
 <br>
 
@@ -2570,7 +2595,7 @@ Creates a reusable decorator for protecting function-based views with authentica
 
 | Parameter | Type | Required | Default | Description |
 | --------- | ---- | -------- | ------- | ----------- |
-| strategies | List[`AuthStrategy`] | Yes | N/A | Authentication strategies to try in order. Available: `AuthStrategy.SESSION`, `AuthStrategy.JWT` |
+| strategies | List[`AuthStrategy`] | Yes | N/A | Authentication strategies to check in order. A strategy is skipped only when its credential is missing. Available: `AuthStrategy.SESSION`, `AuthStrategy.JWT` |
 | on_unauthenticated | `UnauthenticatedBehavior` | No | `UnauthenticatedBehavior.JSON` | How to handle unauthenticated requests. `REDIRECT` redirects to login URL, `JSON` returns HTTP 401 response. |
 | jwt_config | `JWTAuthConfig` | No | `None` | Configuration for JWT authentication. Only used when `AuthStrategy.JWT` is included. |
 
@@ -2579,11 +2604,11 @@ Creates a reusable decorator for protecting function-based views with authentica
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
 | `jwks_cache_max_size` | `int` | `20` | Maximum number of JWKs to cache in memory. |
-| `jwks_cache_ttl` | `int` | `None` (infinite) | Time-to-live for cached JWKs in seconds. |
+| `jwks_cache_ttl` | `int` | `None` (infinite) | Time-to-live for cached JWKs in milliseconds (e.g. `3600000` for 1 hour). |
 
 **Authentication Flow:**
 
-When applied to a view, the decorator tries each authentication strategy in order:
+When applied to a view, the decorator checks the authentication strategies in order. A strategy is skipped only when the request doesn't carry its credential (no session cookie for `SESSION`, no `Authorization` header for `JWT`). The first strategy whose credential is present decides the result, as described in [Available Authentication Strategies](#available-authentication-strategies):
 
 1. For `AuthStrategy.SESSION`:
    - Verifies the session exists and user is authenticated
@@ -2651,7 +2676,7 @@ wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 require_jwt = wristband_auth.create_auth_decorator(
     strategies=[AuthStrategy.JWT],
     on_unauthenticated=UnauthenticatedBehavior.JSON,
-    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600)
+    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600000)  # 1 hour, in milliseconds
 )
 
 __all__ = ['wristband_auth', 'require_jwt']
@@ -2685,7 +2710,7 @@ from wristband.django_auth import (
 
 wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 
-# Try session first, fall back to JWT
+# Session first, then JWT. A strategy is skipped only when its credential is missing.
 require_auth = wristband_auth.create_auth_decorator(
     strategies=[AuthStrategy.SESSION, AuthStrategy.JWT],
     on_unauthenticated=UnauthenticatedBehavior.JSON,
@@ -2782,7 +2807,7 @@ wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 JwtRequiredMixin = wristband_auth.create_auth_mixin(
     strategies=[AuthStrategy.JWT],
     on_unauthenticated=UnauthenticatedBehavior.JSON,
-    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600)
+    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600000)  # 1 hour, in milliseconds
 )
 
 __all__ = ['wristband_auth', 'JwtRequiredMixin']
@@ -2816,7 +2841,7 @@ Creates a DRF authentication class for session-based authentication. Use this wi
 
 This DRF authentication class focuses solely on session auth and does not include strategy selection or custom unauthenticated behavior, since DRF supports multi-strategy handling and always returns JSON 401 responses for API-first applications.
 
-> **Note:** Requires `djangorestframework>=3.15.0`. Install with `pip install wristband-django-auth[drf]`.
+> **Note:** Requires `djangorestframework>=3.18.2`. Install with `pip install wristband-django-auth[drf]`.
 
 **Example:**
 
@@ -2864,7 +2889,7 @@ Creates a DRF authentication class for JWT bearer token authentication. Use this
 
 This DRF authentication class focuses solely on JWT auth and does not include strategy selection or custom unauthenticated behavior, since DRF supports multi-strategy handling and always returns JSON 401 responses for API-first applications.
 
-> **Note:** Requires `djangorestframework>=3.15.0`. Install with `pip install wristband-django-auth[drf]`.
+> **Note:** Requires `djangorestframework>=3.18.2`. Install with `pip install wristband-django-auth[drf]`.
 
 **Parameters:**
 
@@ -2881,7 +2906,7 @@ from wristband.django_auth import AuthConfig, JWTAuthConfig, WristbandAuth
 wristband_auth = WristbandAuth(AuthConfig(**settings.WRISTBAND_AUTH))
 
 DrfJwtAuth = wristband_auth.create_drf_jwt_auth(
-    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600)
+    jwt_config=JWTAuthConfig(jwks_cache_max_size=50, jwks_cache_ttl=3600000)  # 1 hour, in milliseconds
 )
 
 __all__ = ['wristband_auth', 'DrfJwtAuth']
@@ -2908,7 +2933,9 @@ class ApiEndpoint(APIView):
 
 ### Multi-Strategy Authentication with DRF
 
-Unlike Django's traditional decorators and mixins, Django REST Framework natively supports multiple authentication strategies through its `authentication_classes` list. To combine session and JWT authentication, simply include both authentication classes:
+Unlike Django's traditional decorators and mixins, Django REST Framework natively supports multiple authentication strategies through its `authentication_classes` list. To combine session and JWT authentication, simply include both authentication classes.
+
+The DRF classes follow the same rule as the decorator and mixin (see [Available Authentication Strategies](#available-authentication-strategies)). A class is skipped only when the request doesn't carry its credential: `DrfSessionAuth` returns `None` when there's no session cookie, and `DrfJwtAuth` returns `None` when there's no `Authorization` header, so DRF moves on to the next class. When the credential is present but fails (an expired or invalid session, an invalid or expired JWT, or an `Authorization` header that isn't `Bearer <token>`), the class raises DRF's `AuthenticationFailed`, which returns a 401 without trying later classes:
 
 ```python
 # your_app/wristband.py
@@ -2930,7 +2957,7 @@ from rest_framework.permissions import IsAuthenticated
 from your_app.wristband import DrfSessionAuth, DrfJwtAuth
 
 class FlexibleAPIView(APIView):
-    # DRF tries session auth first, then JWT - first success wins
+    # Session first, then JWT. A class is skipped only when its credential is missing.
     authentication_classes = [DrfSessionAuth, DrfJwtAuth]
     permission_classes = [IsAuthenticated]
 

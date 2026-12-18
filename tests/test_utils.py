@@ -4,8 +4,11 @@ from wristband.django_auth.models import RawUserInfo, UserInfo, UserInfoRole
 from wristband.django_auth.utils import (
     derive_fallback_login_url,
     derive_tenant_root_domain,
+    extract_login_path,
     is_tenant_placeholder_position_valid,
     map_userinfo_claims,
+    to_safe_domain_name,
+    to_safe_tenant_name,
     validate_return_url,
 )
 
@@ -345,6 +348,28 @@ def test_derive_tenant_root_domain(login_url, expected):
 
 
 @pytest.mark.parametrize(
+    "login_url,expected",
+    [
+        ("https://myapp.com/api/auth/login", "/api/auth/login"),
+        ("https://{tenant_name}.myapp.com/api/auth/login", "/api/auth/login"),
+        ("http://{tenant_name}.localhost:6001/auth/login/", "/auth/login/"),
+        ("https://myapp.com/auth/login?foo=bar", "/auth/login"),
+        ("https://myapp.com", "/"),
+        ("/auth/login", "/api/auth/login"),
+        ("https://[::1/auth/login", "/api/auth/login"),
+    ],
+)
+def test_extract_login_path(login_url, expected):
+    assert extract_login_path(login_url) == expected
+
+
+@pytest.mark.parametrize("login_url", ["", "   "])
+def test_extract_login_path_rejects_empty_login_url(login_url):
+    with pytest.raises(TypeError, match="Must provide a valid login URL"):
+        extract_login_path(login_url)
+
+
+@pytest.mark.parametrize(
     "url,expected",
     [
         ("https://myapp.com/api/auth/login", True),
@@ -437,3 +462,61 @@ def test_validate_return_url_rejects_root_domain_when_tenant_subdomains_not_used
 
 def test_validate_return_url_returns_normalized_url_when_normalization_changes_it():
     assert _validate(" /settings ") == "https://acme.myapp.com/settings"
+
+
+####################################
+# TENANT NAME AND DOMAIN VALIDATION TESTS
+####################################
+
+
+@pytest.mark.parametrize("value", ["a", "customer01", "Customer-01", "a" * 63, "0", "a-b-c"])
+def test_to_safe_tenant_name_accepts_dns_labels(value):
+    assert to_safe_tenant_name(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "evil.com#",
+        "evil.com",
+        "-customer01",
+        "customer01-",
+        "a" * 64,
+        "customer 01",
+        "customer_01",
+        "customer01\n",  # "$" would let a trailing newline through
+        "\u212a",  # Kelvin sign, which matches [a-z] under re.IGNORECASE
+    ],
+)
+def test_to_safe_tenant_name_rejects_non_dns_labels(value):
+    assert to_safe_tenant_name(value) == ""
+
+
+@pytest.mark.parametrize("value", ["customer01.com", "auth.customer01.com", "a-b.c-d.example.io", "Tenant.Example.COM"])
+def test_to_safe_domain_name_accepts_domain_names(value):
+    assert to_safe_domain_name(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "localhost",
+        "evil.com#",
+        "evil.com/path",
+        "evil.com:443",
+        "user@evil.com",
+        ".evil.com",
+        "evil.com.",
+        "evil..com",
+        "-evil.com",
+        "evil-.com",
+        "tenant.example.com\n",
+        "\u212a.example.com",
+    ],
+)
+def test_to_safe_domain_name_rejects_invalid_domain_names(value):
+    assert to_safe_domain_name(value) == ""

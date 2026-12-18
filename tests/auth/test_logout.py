@@ -419,6 +419,33 @@ class TestWristbandAuthLogout:
         with pytest.raises(ValueError, match="The \\[state\\] logout config cannot exceed 512 characters."):
             self.wristband_auth.logout(request, logout_config)
 
+    def test_logout_with_state_too_long_does_not_revoke_refresh_token(self) -> None:
+        """Test the state length is checked before the refresh token is revoked."""
+        request = self.factory.get("/logout?tenant_name=tenant1")
+        logout_config = LogoutConfig(refresh_token="refresh_token_123", state="a" * 513)
+
+        with patch.object(self.wristband_auth._wristband_api, "revoke_refresh_token") as mock_revoke:
+            with pytest.raises(ValueError):
+                self.wristband_auth.logout(request, logout_config)
+
+        mock_revoke.assert_not_called()
+
+    def test_logout_url_encodes_redirect_url_and_state(self) -> None:
+        """Test redirect_url and state are URL-encoded in the Wristband logout URL."""
+        request = self.factory.get("/logout?tenant_name=tenant1")
+        logout_config = LogoutConfig(
+            redirect_url="https://app.example.com/bye?from=logout&x=1#top",
+            state="a b&c=d?e/f",
+        )
+
+        response = self.wristband_auth.logout(request, logout_config)
+
+        assert response["Location"] == (
+            "https://tenant1-auth.example.com/api/v1/logout?client_id=test_client_id"
+            "&redirect_url=https%3A%2F%2Fapp.example.com%2Fbye%3Ffrom%3Dlogout%26x%3D1%23top"
+            "&state=a%20b%26c%3Dd%3Fe%2Ff"
+        )
+
     def test_logout_with_state_exactly_512_characters_succeeds(self) -> None:
         """Test logout succeeds when state is exactly 512 characters."""
         request = self.factory.get("/logout?tenant_name=tenant1")

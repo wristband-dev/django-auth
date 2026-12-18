@@ -12,6 +12,7 @@ from django.contrib.sessions.middleware import SessionMiddleware
 from django.http import HttpResponse
 from django.test import RequestFactory
 from rest_framework.authentication import BaseAuthentication
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -153,7 +154,7 @@ class TestDrfJwtAuthAuthenticate:
             assert result is None
 
     def test_authenticate_with_invalid_jwt(self, wristband_auth, mock_request):
-        """Test authenticate returns None with invalid JWT."""
+        """Test authenticate raises AuthenticationFailed with invalid JWT."""
         mock_request.META["HTTP_AUTHORIZATION"] = "Bearer invalid_jwt"
 
         with patch.object(wristband_auth, "_create_jwt_validator") as mock_create_validator:
@@ -169,12 +170,11 @@ class TestDrfJwtAuthAuthenticate:
             WristbandJwtAuth = wristband_auth.create_drf_jwt_auth()
             auth_instance = WristbandJwtAuth()
 
-            result = auth_instance.authenticate(mock_request)
-
-            assert result is None
+            with pytest.raises(AuthenticationFailed):
+                auth_instance.authenticate(mock_request)
 
     def test_authenticate_with_malformed_header(self, wristband_auth, mock_request):
-        """Test authenticate returns None with malformed header."""
+        """Test authenticate raises AuthenticationFailed with malformed header."""
         mock_request.META["HTTP_AUTHORIZATION"] = "NotBearer token"
 
         with patch.object(wristband_auth, "_create_jwt_validator") as mock_create_validator:
@@ -185,9 +185,8 @@ class TestDrfJwtAuthAuthenticate:
             WristbandJwtAuth = wristband_auth.create_drf_jwt_auth()
             auth_instance = WristbandJwtAuth()
 
-            result = auth_instance.authenticate(mock_request)
-
-            assert result is None
+            with pytest.raises(AuthenticationFailed):
+                auth_instance.authenticate(mock_request)
 
     def test_authenticate_sets_request_auth(self, wristband_auth, mock_request):
         """Test authenticate sets request.auth with JWT data."""
@@ -215,7 +214,7 @@ class TestDrfJwtAuthAuthenticate:
             assert mock_request.auth.payload["sub"] == "user_123"
 
     def test_authenticate_handles_validation_exception(self, wristband_auth, mock_request):
-        """Test authenticate returns None when validation raises exception."""
+        """Test authenticate raises AuthenticationFailed when validation raises exception."""
         mock_request.META["HTTP_AUTHORIZATION"] = "Bearer bad_token"
 
         with patch.object(wristband_auth, "_create_jwt_validator") as mock_create_validator:
@@ -227,9 +226,8 @@ class TestDrfJwtAuthAuthenticate:
             WristbandJwtAuth = wristband_auth.create_drf_jwt_auth()
             auth_instance = WristbandJwtAuth()
 
-            result = auth_instance.authenticate(mock_request)
-
-            assert result is None
+            with pytest.raises(AuthenticationFailed):
+                auth_instance.authenticate(mock_request)
 
 
 class TestDrfJwtAuthWithDjangoUser:
@@ -556,8 +554,8 @@ class TestDrfJwtAuthEdgeCases:
             mock_result.is_valid = False
 
             # Second request should fail
-            result2 = auth_instance.authenticate(mock_request)
-            assert result2 is None
+            with pytest.raises(AuthenticationFailed):
+                auth_instance.authenticate(mock_request)
 
 
 class TestDrfJwtAuthWithoutDRF:

@@ -11,7 +11,7 @@ NOTE: This is a synchronous implementation.
 import time
 from typing import Callable, TypeVar
 
-import httpx
+import httpx2
 
 from .exceptions import WristbandError
 
@@ -36,7 +36,7 @@ def _is_retryable_error(error: Exception) -> bool:
     Returns:
         True if the call should be retried, False otherwise.
     """
-    if isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, httpx2.HTTPStatusError):
         return error.response.status_code >= 500
     if isinstance(error, WristbandError) and error.status_code is not None:
         return error.status_code >= 500

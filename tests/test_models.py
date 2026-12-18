@@ -1,4 +1,5 @@
 import pytest
+from django.http import HttpResponse
 
 from wristband.django_auth.models import (
     AuthConfig,
@@ -551,7 +552,7 @@ class TestCompletedCallbackResult:
             tenant_custom_domain=None,
         )
 
-        result = CompletedCallbackResult(callback_data=callback_data)
+        result = CompletedCallbackResult(callback_data=callback_data, response=HttpResponse())
 
         assert result.type == CallbackResultType.COMPLETED
         assert result.callback_data == callback_data
@@ -575,7 +576,7 @@ class TestCompletedCallbackResult:
         )
 
         # Should not be able to pass type in constructor due to init=False
-        result = CompletedCallbackResult(callback_data=callback_data)
+        result = CompletedCallbackResult(callback_data=callback_data, response=HttpResponse())
         assert result.type == CallbackResultType.COMPLETED
 
 
@@ -585,11 +586,11 @@ class TestRedirectRequiredCallbackResult:
     def test_redirect_required_callback_result_creation(self):
         """Test RedirectRequiredCallbackResult creation."""
         result = RedirectRequiredCallbackResult(
-            redirect_url="https://example.com/login", reason=CallbackFailureReason.MISSING_LOGIN_STATE
+            reason=CallbackFailureReason.MISSING_LOGIN_STATE, response=HttpResponse()
         )
 
         assert result.type == CallbackResultType.REDIRECT_REQUIRED
-        assert result.redirect_url == "https://example.com/login"
+        assert isinstance(result.response, HttpResponse)
         assert result.reason == CallbackFailureReason.MISSING_LOGIN_STATE
 
     def test_redirect_required_all_reasons(self):
@@ -602,14 +603,12 @@ class TestRedirectRequiredCallbackResult:
         ]
 
         for reason in reasons:
-            result = RedirectRequiredCallbackResult(redirect_url="https://example.com/login", reason=reason)
+            result = RedirectRequiredCallbackResult(reason=reason, response=HttpResponse())
             assert result.reason == reason
 
     def test_redirect_required_type_is_readonly(self):
         """Test that type field is auto-set and readonly."""
-        result = RedirectRequiredCallbackResult(
-            redirect_url="https://example.com/login", reason=CallbackFailureReason.LOGIN_REQUIRED
-        )
+        result = RedirectRequiredCallbackResult(reason=CallbackFailureReason.LOGIN_REQUIRED, response=HttpResponse())
         assert result.type == CallbackResultType.REDIRECT_REQUIRED
 
 
@@ -634,7 +633,7 @@ class TestCallbackResult:
             tenant_custom_domain=None,
         )
 
-        result: CallbackResult = CompletedCallbackResult(callback_data=callback_data)
+        result: CallbackResult = CompletedCallbackResult(callback_data=callback_data, response=HttpResponse())
 
         assert isinstance(result, CompletedCallbackResult)
         assert not isinstance(result, RedirectRequiredCallbackResult)
@@ -643,7 +642,7 @@ class TestCallbackResult:
     def test_callback_result_isinstance_redirect(self):
         """Test isinstance check for RedirectRequiredCallbackResult."""
         result: CallbackResult = RedirectRequiredCallbackResult(
-            redirect_url="https://example.com/login", reason=CallbackFailureReason.INVALID_GRANT
+            reason=CallbackFailureReason.INVALID_GRANT, response=HttpResponse()
         )
 
         assert isinstance(result, RedirectRequiredCallbackResult)
@@ -668,14 +667,14 @@ class TestCallbackResult:
             tenant_custom_domain=None,
         )
 
-        result: CallbackResult = CompletedCallbackResult(callback_data=callback_data)
+        result: CallbackResult = CompletedCallbackResult(callback_data=callback_data, response=HttpResponse())
 
         if isinstance(result, CompletedCallbackResult):
             # Type checker knows callback_data exists
             assert result.callback_data.access_token == "access_token_123"
         elif isinstance(result, RedirectRequiredCallbackResult):
-            # Type checker knows redirect_url and reason exist
-            assert result.redirect_url is not None
+            # Type checker knows response and reason exist
+            assert result.response is not None
             assert result.reason is not None
 
 

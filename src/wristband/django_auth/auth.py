@@ -8,7 +8,7 @@ from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, List, Literal, Optional, Tuple, Type, Union, cast
 from urllib.parse import quote, urlencode
 
-import httpx
+import httpx2
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
@@ -37,7 +37,13 @@ from .models import (
     WristbandAuthMixin,
     WristbandTokenResponse,
 )
-from .utils import TENANT_PLACEHOLDER_PATTERN, validate_return_url
+from .utils import (
+    TENANT_PLACEHOLDER_PATTERN,
+    extract_login_path,
+    to_safe_domain_name,
+    to_safe_tenant_name,
+    validate_return_url,
+)
 
 if TYPE_CHECKING:
     from rest_framework.authentication import BaseAuthentication
@@ -58,9 +64,8 @@ class WristbandAuth:
 
     _login_state_cookie_prefix: str = "login#"
     _login_state_cookie_max_age: int = 3600
-    _login_state_clock_skew: int = 60
     _login_state_cookie_separator: str = "#"
-    _return_url_char_max_len = 450
+    _state_param_char_max_len: int = 512
 
     def __init__(self, auth_config: AuthConfig) -> None:
         self._config_resolver = ConfigResolver(auth_config)
@@ -137,8 +142,8 @@ class WristbandAuth:
         tenant_custom_domain = self._resolve_valid_tenant_custom_domain(
             self._resolve_tenant_custom_domain_param(request)
         )
-        default_tenant_custom_domain: Optional[str] = config.default_tenant_custom_domain
-        default_tenant_name: Optional[str] = config.default_tenant_name
+        default_tenant_custom_domain: str = to_safe_domain_name(config.default_tenant_custom_domain)
+        default_tenant_name: str = to_safe_tenant_name(config.default_tenant_name)
 
         resovled_return_url: Optional[str] = self._resolve_return_url(request, config.return_url)
 
@@ -152,9 +157,7 @@ class WristbandAuth:
             if application_authorization_requests_enabled:
                 # Send users to the app-level Authorize Endpoint with a login state cookie instead of going to the
                 # Application-Level Login Page. Wristband handles tenant discovery within that same flow.
-                app_login_state = self._create_login_state(
-                    request, redirect_uri, config.custom_state, resovled_return_url
-                )
+                app_login_state = self._create_login_state(redirect_uri, config.custom_state, resovled_return_url)
                 app_authorize_url = (
                     f"https://{wristband_application_vanity_domain}/api/v1/oauth2/authorize?"
                     f"{self._get_authorize_query_string(request, client_id, redirect_uri, scopes, app_login_state)}"
@@ -164,15 +167,20 @@ class WristbandAuth:
                 )
 
             # For the login page scenario, we don't actually want to touch any login state cookies.
-            app_login_url = custom_application_login_page_url or f"https://{wristband_application_vanity_domain}/login"
-            state_param = f"&state={quote(resovled_return_url)}" if resovled_return_url else ""
-            response = redirect(f"{app_login_url}?client_id={client_id}{state_param}")
+            response = redirect(
+                self._get_app_level_login_url(
+                    wristband_application_vanity_domain,
+                    client_id,
+                    custom_application_login_page_url,
+                    resovled_return_url,
+                )
+            )
             response["Cache-Control"] = "no-store"
             response["Pragma"] = "no-cache"
             return response
 
         # Create login state
-        login_state = self._create_login_state(request, redirect_uri, config.custom_state, resovled_return_url)
+        login_state = self._create_login_state(redirect_uri, config.custom_state, resovled_return_url)
 
         # Generate authorization URL
         authorize_url = self._get_oauth_authorize_url(
@@ -201,7 +209,11 @@ class WristbandAuth:
     #  CALLBACK
     #################################
 
-    def callback(self, request: HttpRequest) -> CallbackResult:
+    def callback(
+        self,
+        request: HttpRequest,
+        resolve_redirect_url: Callable[[HttpRequest, CallbackData], str],
+    ) -> CallbackResult:
         """
         Handles the OAuth2 callback from Wristband. Exchanges the authorization code for tokens
         and retrieves user information for the authenticated user.
@@ -216,26 +228,51 @@ class WristbandAuth:
         - tenant_name: The tenant's name. Used when redirecting to the Login Endpoint in setups
           that don't rely on tenant subdomains or custom domains.
 
+        The result always contains a ready-made redirect response with the login state cookie already cleared:
+        - When the callback completes, the response redirects to the URL returned by resolve_redirect_url.
+        - When a redirect is required, resolve_redirect_url is not called, and the response redirects to your
+          Login Endpoint.
+
         Args:
-            request (Request): The HTTP request object containing the callback query parameters.
+            request (HttpRequest): The HTTP request object containing the callback query parameters.
+            resolve_redirect_url (Callable): A function that receives the request and the callback data, and
+                returns the URL to send the user to after a successful login. The URL can be absolute or a relative
+                path (e.g. "/home").
 
         Returns:
-            CallbackResult: A union type representing the outcome of the callback process:
-                - CompletedCallbackResult: Contains callback_data for creating an authenticated session.
-                - RedirectRequiredCallbackResult: Contains redirect_url and reason when callback fails
-                  and requires redirecting to login to retry authentication.
+            CallbackResult: The callback result. It always contains a redirect response with the login state
+            cookie already cleared. A CompletedCallbackResult also contains the callback_data needed to create
+            a session. A RedirectRequiredCallbackResult also contains the reason the redirect is required.
 
-            Use isinstance() to determine which result type was returned:
-                if isinstance(result, CompletedCallbackResult):
-                    # Success - use result.callback_data
-                elif isinstance(result, RedirectRequiredCallbackResult):
-                    # Failure - redirect to result.redirect_url
+        Raises:
+            TypeError: If resolve_redirect_url is not a function, or if it doesn't return a non-empty URL.
+            WristbandError: If an error occurs during the callback handling.
+
+        Example:
+            ```python
+            @require_GET
+            def callback_endpoint(request: HttpRequest) -> HttpResponse:
+                callback_result = wristband_auth.callback(
+                    request, lambda req, data: data.return_url or "<your_app_home_url>"
+                )
+
+                if isinstance(callback_result, RedirectRequiredCallbackResult):
+                    return callback_result.response
+
+                session_from_callback(request, callback_result.callback_data)
+                return callback_result.response
+            ```
         """
+
+        # The redirect URL resolver is required to build the completed callback response.
+        if not callable(resolve_redirect_url):
+            raise TypeError("resolve_redirect_url must be a function")
 
         # Fetch our SDK configs
         application_authorization_requests_enabled = (
             self._config_resolver.get_application_authorization_requests_enabled()
         )
+        dangerously_disable_secure_cookies = self._config_resolver.get_dangerously_disable_secure_cookies()
         login_url = self._config_resolver.get_login_url()
         parse_tenant_from_root_domain = self._config_resolver.get_parse_tenant_from_root_domain()
         token_expiration_buffer = self._config_resolver.get_token_expiration_buffer()
@@ -269,40 +306,41 @@ class WristbandAuth:
             parse_tenant_from_root_domain=parse_tenant_from_root_domain,
         )
 
-        # Check if Wristband gave an error
-        if error:
-            # If we specifically got a 'login_required' error, go back to the login
-            if error.lower() == "login_required":
-                return RedirectRequiredCallbackResult(
-                    redirect_url=tenant_login_url,
-                    reason=CallbackFailureReason.LOGIN_REQUIRED,
-                )
-            raise WristbandError(error, error_description or "")
-
         # Retrieve and decrypt the login state cookie
-        _, login_state_cookie_val = self._get_login_state_cookie(request)
+        login_state_cookie_name, login_state_cookie_val = self._get_login_state_cookie(request)
+
+        # Every callback response clears the login state cookie, on the same domain it was set on.
+        cookie_domain: Optional[str] = self._get_login_state_cookie_domain(
+            application_authorization_requests_enabled, parse_tenant_from_root_domain
+        )
+
+        def redirect_required(reason: CallbackFailureReason) -> RedirectRequiredCallbackResult:
+            return RedirectRequiredCallbackResult(
+                reason=reason,
+                response=self._create_callback_redirect_response(
+                    tenant_login_url, login_state_cookie_name, dangerously_disable_secure_cookies, cookie_domain
+                ),
+            )
 
         # No valid cookie, we cannot verify the request
         if not login_state_cookie_val:
-            return RedirectRequiredCallbackResult(
-                redirect_url=tenant_login_url,
-                reason=CallbackFailureReason.MISSING_LOGIN_STATE,
-            )
+            return redirect_required(CallbackFailureReason.MISSING_LOGIN_STATE)
 
         # A cookie that cannot be decrypted (tampered, expired, or encrypted with a different secret) can't be trusted.
         login_state = self._decrypt_login_state(login_state_cookie_val)
         if login_state is None:
-            return RedirectRequiredCallbackResult(
-                redirect_url=tenant_login_url,
-                reason=CallbackFailureReason.INVALID_LOGIN_STATE,
-            )
+            return redirect_required(CallbackFailureReason.INVALID_LOGIN_STATE)
 
         # Validate the state from the cookie matches the incoming state param
         if param_state != login_state.state:
-            return RedirectRequiredCallbackResult(
-                redirect_url=tenant_login_url,
-                reason=CallbackFailureReason.INVALID_LOGIN_STATE,
-            )
+            return redirect_required(CallbackFailureReason.INVALID_LOGIN_STATE)
+
+        # Only act on a Wristband error once the request is verified to belong to this login.
+        if error:
+            # If we specifically got a 'login_required' error, go back to the login
+            if error.lower() == "login_required":
+                return redirect_required(CallbackFailureReason.LOGIN_REQUIRED)
+            raise WristbandError(error, error_description or "")
 
         # Safety check (should never happen)
         if not code:
@@ -333,71 +371,32 @@ class WristbandAuth:
                 parse_tenant_from_root_domain=parse_tenant_from_root_domain,
             )
 
-            return CompletedCallbackResult(
-                callback_data=CallbackData(
-                    access_token=token_response.access_token,
-                    id_token=token_response.id_token,
-                    expires_in=expires_in,
-                    expires_at=expires_at,
-                    tenant_name=resolved_tenant_name,
-                    user_info=userinfo,
-                    custom_state=login_state.custom_state,
-                    refresh_token=token_response.refresh_token,
-                    return_url=validated_return_url,
-                    tenant_custom_domain=tenant_custom_domain_param,
-                )
+            callback_data = CallbackData(
+                access_token=token_response.access_token,
+                id_token=token_response.id_token,
+                expires_in=expires_in,
+                expires_at=expires_at,
+                tenant_name=resolved_tenant_name,
+                user_info=userinfo,
+                custom_state=login_state.custom_state,
+                refresh_token=token_response.refresh_token,
+                return_url=validated_return_url,
+                tenant_custom_domain=tenant_custom_domain_param,
             )
         except InvalidGrantError:
-            return RedirectRequiredCallbackResult(
-                redirect_url=tenant_login_url,
-                reason=CallbackFailureReason.INVALID_GRANT,
-            )
-        except Exception as ex:
-            raise ex
+            return redirect_required(CallbackFailureReason.INVALID_GRANT)
 
-    #################################
-    #  CREATE CALLBACK RESPONSE
-    #################################
+        # Let the application decide where to send the user after a successful login.
+        redirect_url = resolve_redirect_url(request, callback_data)
+        if not isinstance(redirect_url, str) or not redirect_url.strip():
+            raise TypeError("resolve_redirect_url must return a non-empty URL")
 
-    def create_callback_response(self, request: HttpRequest, redirect_url: str) -> HttpResponse:
-        """
-        Constructs the redirect response to your application and cleans up the login state.
-
-        Args:
-            req (Request): The HTTP request object.
-            redirect_url (str): The location for your application that you want to send users to.
-
-        Returns:
-            Response: The HTTP Response that is performing the URL redirect to your desired application URL.
-        """
-
-        # Fetch our SDK configs
-        application_authorization_requests_enabled = (
-            self._config_resolver.get_application_authorization_requests_enabled()
+        return CompletedCallbackResult(
+            callback_data=callback_data,
+            response=self._create_callback_redirect_response(
+                redirect_url, login_state_cookie_name, dangerously_disable_secure_cookies, cookie_domain
+            ),
         )
-        dangerously_disable_secure_cookies = self._config_resolver.get_dangerously_disable_secure_cookies()
-        parse_tenant_from_root_domain = self._config_resolver.get_parse_tenant_from_root_domain()
-
-        if not redirect_url or not redirect_url.strip():
-            raise TypeError("redirect_url cannot be null or empty")
-
-        response = redirect(redirect_url)
-        response["Cache-Control"] = "no-store"
-        response["Pragma"] = "no-cache"
-
-        # Clear login state cookie
-        login_state_cookie_name, _ = self._get_login_state_cookie(request)
-        if login_state_cookie_name:
-            self._clear_login_state_cookie(
-                response,
-                login_state_cookie_name,
-                dangerously_disable_secure_cookies,
-                self._get_login_state_cookie_domain(
-                    application_authorization_requests_enabled, parse_tenant_from_root_domain
-                ),
-            )
-
-        return response
 
     #################################
     #  LOGOUT
@@ -415,7 +414,14 @@ class WristbandAuth:
 
         Returns:
             Response: An HTTP redirect response to Wristband's Logout Endpoint.
+
+        Raises:
+            ValueError: If the [state] logout config exceeds 512 characters.
         """
+
+        # Validate the logout config before doing anything, so an invalid config never revokes the refresh token.
+        if config.state and len(config.state) > self._state_param_char_max_len:
+            raise ValueError(f"The [state] logout config cannot exceed {self._state_param_char_max_len} characters.")
 
         # Fetch our SDK configs
         application_authorization_requests_enabled = (
@@ -437,19 +443,18 @@ class WristbandAuth:
                 # No need to block logout execution if revoking fails
                 _logger.debug(f"Revoking refresh token failed during logout: {e}")
 
-        if config.state and len(config.state) > 512:
-            raise ValueError("The [state] logout config cannot exceed 512 characters.")
-
         # Get host and determine tenant domain
         tenant_name = self._resolve_tenant_name(request, parse_tenant_from_root_domain)
         tenant_custom_domain = self._resolve_valid_tenant_custom_domain(
             self._resolve_tenant_custom_domain_param(request)
         )
+        config_tenant_custom_domain: str = to_safe_domain_name(config.tenant_custom_domain)
+        config_tenant_name: str = to_safe_tenant_name(config.tenant_name)
 
         # Build logout URL components
         separator = "." if is_application_custom_domain_active else "-"
-        redirect_url = f"&redirect_url={config.redirect_url}" if config.redirect_url else ""
-        state = f"&state={config.state}" if config.state else ""
+        redirect_url = f"&redirect_url={quote(config.redirect_url, safe='')}" if config.redirect_url else ""
+        state = f"&state={quote(config.state, safe='')}" if config.state else ""
         logout_path = f"/api/v1/logout?client_id={client_id}{redirect_url}{state}"
 
         # Create response
@@ -459,25 +464,25 @@ class WristbandAuth:
 
         # Domain priority order resolution
         # 1) If the LogoutConfig has a tenant custom domain explicitly defined, use that.
-        if config.tenant_custom_domain and config.tenant_custom_domain.strip():
-            response["Location"] = f"https://{config.tenant_custom_domain}{logout_path}"
+        if config_tenant_custom_domain:
+            response["Location"] = f"https://{config_tenant_custom_domain}{logout_path}"
             return response
 
         # 2) If the LogoutConfig has a tenant name defined, then use that.
-        if config.tenant_name and config.tenant_name.strip():
+        if config_tenant_name:
             response["Location"] = (
-                f"https://{config.tenant_name}{separator}" f"{wristband_application_vanity_domain}{logout_path}"
+                f"https://{config_tenant_name}{separator}" f"{wristband_application_vanity_domain}{logout_path}"
             )
             return response
 
         # 3) If the tenant_custom_domain query param exists, then use that.
-        if tenant_custom_domain and tenant_custom_domain.strip():
+        if tenant_custom_domain:
             response["Location"] = f"https://{tenant_custom_domain}{logout_path}"
             return response
 
         # 4a) If tenant subdomains are enabled, get the tenant name from the host.
         # 4b) Otherwise, if tenant subdomains are not enabled, then look for it in the tenant_name query param.
-        if tenant_name and tenant_name.strip():
+        if tenant_name:
             response["Location"] = (
                 f"https://{tenant_name}{separator}" f"{wristband_application_vanity_domain}{logout_path}"
             )
@@ -514,6 +519,11 @@ class WristbandAuth:
 
         Returns:
             TokenData | None: The refreshed token data if a new token was obtained, otherwise None.
+
+        Raises:
+            TypeError: If the refresh token is empty, or expires_at is missing or negative.
+            WristbandError: With error "invalid_refresh_token" if Wristband rejects the refresh token, or
+                "unexpected_error" for any other failure.
         """
 
         # Fetch our SDK configs
@@ -521,8 +531,9 @@ class WristbandAuth:
 
         if not refresh_token or not refresh_token.strip():
             raise TypeError("Refresh token must be a valid string")
-        if not expires_at or expires_at < 0:
-            raise TypeError("The expiresAt field must be an integer greater than 0")
+        # 0 is a valid expiration in the past, so it refreshes the token.
+        if expires_at is None or expires_at < 0:
+            raise TypeError("The expiresAt field must be an integer greater than or equal to 0")
 
         # Nothing to do here if the access token is still valid
         if expires_at > int(datetime.now().timestamp() * 1000):
@@ -546,9 +557,9 @@ class WristbandAuth:
                 refresh_token=token_response.refresh_token,
             )
         except InvalidGrantError as e:
-            # Do not retry, bail immediately
-            raise e
-        except httpx.HTTPStatusError as e:
+            # Do not retry, bail immediately. An invalid grant means the refresh token itself is invalid.
+            raise WristbandError("invalid_refresh_token", e.error_description or "Invalid Refresh Token")
+        except httpx2.HTTPStatusError as e:
             # Any remaining 4xx error also indicates an invalid refresh token.
             if e.response is not None and 400 <= e.response.status_code < 500:
                 try:
@@ -575,12 +586,15 @@ class WristbandAuth:
         Create a decorator that enforces authentication with specified strategies.
 
         This factory method creates a reusable decorator configured with your app's
-        default authentication behavior. The decorator tries each strategy in order
-        until one succeeds. Configuration is frozen at creation time. For different
-        auth requirements, call this factory multiple times.
+        default authentication behavior. Strategies are checked in order, and a strategy
+        is skipped only when the request doesn't carry its credential (no session cookie
+        for SESSION, no Authorization header for JWT). The first strategy whose credential
+        is present decides the result: if it fails, the request is rejected without trying
+        later strategies. Configuration is frozen at creation time. For different auth
+        requirements, call this factory multiple times.
 
         Args:
-            strategies: List of auth strategies to try in order.
+            strategies: List of auth strategies to check in order.
             on_unauthenticated: What to do when user is not authenticated.
             jwt_config: Optional JWT configuration (only used if AuthStrategy.JWT in strategies)
 
@@ -646,8 +660,12 @@ class WristbandAuth:
         Configuration is frozen at creation time. For different auth requirements,
         call this factory multiple times to create different mixins.
 
+        Strategies follow the same rule as create_auth_decorator(): a strategy is skipped only
+        when the request doesn't carry its credential, and the first strategy whose credential
+        is present decides the result.
+
         Args:
-            strategies: List of auth strategies to try in order.
+            strategies: List of auth strategies to check in order.
             on_unauthenticated: What to do when user is not authenticated.
             jwt_config: Optional JWT configuration (only used if AuthStrategy.JWT in strategies)
 
@@ -706,33 +724,20 @@ class WristbandAuth:
                 """
                 Override dispatch to check authentication before processing request.
 
-                Tries each authentication strategy in order. If any succeeds,
-                the request proceeds to the view. If all fail, handles based
-                on on_unauthenticated setting.
+                The first strategy whose credential is present decides the result. If it
+                succeeds, the request proceeds to the view. Otherwise, it's handled based
+                on the on_unauthenticated setting.
                 """
                 # Ensure SessionMiddleware has attached a session to the request
                 if AuthStrategy.SESSION in strategies and not hasattr(request, "session"):
                     raise RuntimeError("Session not found. Ensure SessionMiddleware is registered in your app.")
 
-                # Try each strategy in order
-                for strategy in frozen_strategies:
-                    try:
-                        if strategy == AuthStrategy.SESSION:
-                            if wristband_auth._try_session_auth(request):
-                                return super().dispatch(request, *args, **kwargs)
+                if wristband_auth._authenticate(request, frozen_strategies, jwt_validator):
+                    return super().dispatch(request, *args, **kwargs)
 
-                        elif strategy == AuthStrategy.JWT:
-                            if wristband_auth._try_jwt_auth(request, jwt_validator):
-                                return super().dispatch(request, *args, **kwargs)
-
-                    except Exception as e:
-                        _logger.debug(f"{strategy.value} authentication failed: {e}")
-                        continue
-
-                # All strategies failed - handle based on on_unauthenticated
+                # Not authenticated - handle based on on_unauthenticated
                 if frozen_on_unauthenticated == UnauthenticatedBehavior.REDIRECT:
-                    login_url = wristband_auth._config_resolver.get_login_url()
-                    return redirect(login_url)
+                    return wristband_auth._create_unauthenticated_redirect(request)
                 else:  # JSON
                     return JsonResponse({"error": "Unauthorized"}, status=401)
 
@@ -790,6 +795,7 @@ class WristbandAuth:
         # Import DRF dependencies (raises ImportError if not installed)
         try:
             from rest_framework.authentication import BaseAuthentication
+            from rest_framework.exceptions import AuthenticationFailed
         except ImportError:
             raise ImportError(
                 "Django REST Framework is required to use DRF authentication classes. "
@@ -832,11 +838,20 @@ class WristbandAuth:
                 Authenticate the request using Wristband session.
 
                 Returns:
-                    tuple: (user, None) if authenticated, None if not
+                    tuple: (user, None) if authenticated, None if the request has no session cookie, so DRF
+                    moves on to the next authentication class.
+
+                Raises:
+                    AuthenticationFailed: If the session cookie is present but the session isn't valid. DRF
+                    doesn't try later authentication classes.
                 """
+                # No session cookie: let DRF try the next authentication class.
+                if not wristband_auth._has_credential(request, AuthStrategy.SESSION):
+                    return None
+
                 # ALWAYS revalidate Wristband session (includes token refresh)
                 if not wristband_auth._try_session_auth(request):
-                    return None  # Invalid or missing session
+                    raise AuthenticationFailed()
 
                 # Valid session - preserve Django User if it exists
                 if django_user_model is not None:
@@ -912,6 +927,7 @@ class WristbandAuth:
         # Import DRF dependencies (raises ImportError if not installed)
         try:
             from rest_framework.authentication import BaseAuthentication
+            from rest_framework.exceptions import AuthenticationFailed
         except ImportError:
             raise ImportError(
                 "Django REST Framework is required to use DRF authentication classes. "
@@ -955,11 +971,20 @@ class WristbandAuth:
                 Authenticate the request using Wristband JWT.
 
                 Returns:
-                    tuple: (user, auth) if authenticated, None if not
+                    tuple: (user, auth) if authenticated, None if the request has no Authorization header, so
+                    DRF moves on to the next authentication class.
+
+                Raises:
+                    AuthenticationFailed: If the Authorization header is present but isn't a valid Bearer token.
+                    DRF doesn't try later authentication classes.
                 """
+                # No Authorization header: let DRF try the next authentication class.
+                if not wristband_auth._has_credential(request, AuthStrategy.JWT):
+                    return None
+
                 # Validate JWT and set request.auth
                 if not wristband_auth._try_jwt_auth(request, jwt_validator):
-                    return None  # No token or invalid
+                    raise AuthenticationFailed()
 
                 # JWT valid - request.auth is now set with JWTAuthResult
                 wb_user_id = request.auth.payload.get("sub")  # type: ignore[attr-defined]
@@ -1017,30 +1042,63 @@ class WristbandAuth:
             if AuthStrategy.SESSION in strategies and not hasattr(request, "session"):
                 raise RuntimeError("Session not found. Ensure SessionMiddleware is registered in your app.")
 
-            # Try each strategy in order
-            for strategy in strategies:
-                try:
-                    if strategy == AuthStrategy.SESSION:
-                        if self._try_session_auth(request):
-                            return view_func(request, *args, **kwargs)
+            if self._authenticate(request, strategies, jwt_validator):
+                return view_func(request, *args, **kwargs)
 
-                    elif strategy == AuthStrategy.JWT:
-                        if self._try_jwt_auth(request, jwt_validator):
-                            return view_func(request, *args, **kwargs)
-
-                except Exception as e:
-                    # Log but continue to next strategy
-                    _logger.debug(f"{strategy.value} authentication failed: {e}")
-                    continue
-
-            # All strategies failed - handle based on on_unauthenticated
+            # Not authenticated - handle based on on_unauthenticated
             if on_unauthenticated == UnauthenticatedBehavior.REDIRECT:
-                login_url = self._config_resolver.get_login_url()
-                return redirect(login_url)
+                return self._create_unauthenticated_redirect(request)
             else:  # JSON
                 return JsonResponse({"error": "Unauthorized"}, status=401)
 
         return wrapper
+
+    def _create_unauthenticated_redirect(self, request: HttpRequest) -> HttpResponse:
+        """
+        Redirects an unauthenticated request to the Login Endpoint, on the same host the request came in on, with
+        the requested URL in the return_url query parameter so the user lands back on it after logging in.
+        """
+        login_path = extract_login_path(self._config_resolver.get_login_url())
+        query = urlencode({"return_url": request.build_absolute_uri()})
+        return redirect(f"{request.build_absolute_uri(login_path)}?{query}")
+
+    def _authenticate(self, request: HttpRequest, strategies: List[AuthStrategy], jwt_validator: Any) -> bool:
+        """
+        Authenticates the request with the first strategy whose credential is present in the request.
+
+        A strategy is skipped only when its credential is missing. Once a credential is found, its result is final
+        and later strategies aren't tried, so a request with an invalid credential is never let in by another one.
+
+        Returns:
+            True if the request is authenticated, otherwise False.
+        """
+        for strategy in strategies:
+            if not self._has_credential(request, strategy):
+                _logger.debug(f"Skipping {strategy.value} authentication: no credential in the request")
+                continue
+
+            # The credential is present, so its result is final: later strategies aren't tried.
+            try:
+                if strategy == AuthStrategy.SESSION:
+                    return self._try_session_auth(request)
+                return self._try_jwt_auth(request, jwt_validator)
+            except Exception as e:
+                _logger.debug(f"{strategy.value} authentication failed: {e}")
+                return False
+
+        _logger.debug("No authentication credentials found for any strategy")
+        return False
+
+    def _has_credential(self, request: HttpRequest, strategy: AuthStrategy) -> bool:
+        """
+        Checks whether the request carries the credential for an auth strategy: the session cookie for SESSION, or an
+        Authorization header for JWT.
+        """
+        if strategy == AuthStrategy.SESSION:
+            return bool(request.COOKIES.get(settings.SESSION_COOKIE_NAME))
+        if strategy == AuthStrategy.JWT:
+            return bool(request.headers.get("Authorization"))
+        return False
 
     def _try_session_auth(self, request: HttpRequest) -> bool:
         """
@@ -1098,8 +1156,11 @@ class WristbandAuth:
             _logger.debug("JWT auth failed: Missing Authorization header")
             return False
 
-        # Extract the Bearer token from the header
-        token = jwt_validator.extract_bearer_token(auth_header)
+        # Extract the Bearer token from the header. python-jwt raises a ValueError for a non-Bearer header.
+        try:
+            token = jwt_validator.extract_bearer_token(auth_header)
+        except ValueError:
+            token = None
         if not token:
             _logger.debug("JWT auth failed: Invalid Authorization header format. Expected 'Bearer <token>'")
             return False
@@ -1155,8 +1216,11 @@ class WristbandAuth:
         )
         return create_wristband_jwt_validator(config)
 
-    def _resolve_tenant_name(self, request: HttpRequest, parse_tenant_from_root_domain: Optional[str]) -> Optional[str]:
-        """Resolve tenant name from request"""
+    def _resolve_tenant_name(self, request: HttpRequest, parse_tenant_from_root_domain: Optional[str]) -> str:
+        """
+        Resolve tenant name from request. A tenant name that isn't a single DNS label resolves to an empty string, as
+        if none was passed, so it can't change the host of a Wristband URL.
+        """
         if parse_tenant_from_root_domain and parse_tenant_from_root_domain.strip():
             host = request.get_host()
 
@@ -1165,19 +1229,18 @@ class WristbandAuth:
 
             # Extract everything after the first dot
             if "." not in hostname:
-                return None
+                return ""
 
             root_domain = hostname[hostname.index(".") + 1 :]
 
             # Check if the root domain matches
             if root_domain != parse_tenant_from_root_domain:
-                return None
+                return ""
 
             # Extract subdomain (everything before the first dot)
-            subdomain = hostname[: hostname.index(".")]
-            return subdomain if subdomain else None
+            return to_safe_tenant_name(hostname[: hostname.index(".")])
 
-        return self._assert_single_param(request, "tenant_name")
+        return to_safe_tenant_name(self._assert_single_param(request, "tenant_name"))
 
     def _resolve_tenant_custom_domain_param(self, request: HttpRequest) -> Optional[str]:
         """Resolve tenant custom domain from request"""
@@ -1187,7 +1250,8 @@ class WristbandAuth:
         """
         Resolves a tenant custom domain to itself when it is verified and belongs to your
         Wristband application. Resolves to None otherwise, so the caller skips over it and
-        falls through to the next domain in its resolution precedence order.
+        falls through to the next domain in its resolution precedence order. A value that
+        isn't a valid domain name is skipped without calling the Validate Custom Domain API.
 
         Args:
             tenant_custom_domain (Optional[str]): The tenant custom domain to validate.
@@ -1195,11 +1259,12 @@ class WristbandAuth:
         Returns:
             Optional[str]: The tenant custom domain when valid, otherwise None.
         """
-        if not tenant_custom_domain:
+        safe_tenant_custom_domain = to_safe_domain_name(tenant_custom_domain)
+        if not safe_tenant_custom_domain:
             return None
 
-        is_valid = self._wristband_api.validate_tenant_custom_domain(tenant_custom_domain)
-        return tenant_custom_domain if is_valid else None
+        is_valid = self._wristband_api.validate_tenant_custom_domain(safe_tenant_custom_domain)
+        return safe_tenant_custom_domain if is_valid else None
 
     def _assert_single_param(self, request: HttpRequest, param: str) -> Optional[str]:
         """Assert single query parameter"""
@@ -1209,42 +1274,57 @@ class WristbandAuth:
         return values[0] if values else None
 
     def _resolve_return_url(self, request: HttpRequest, return_url: Optional[str] = None) -> Optional[str]:
-        """Resolve return URL source (if any) and validate length"""
+        """
+        Resolve the return URL source (if any). There's no length limit here, since the return URL is stored in the
+        Login State Cookie. It's only limited when it has to go in the Tenant Discovery Page's state parameter.
+        """
         return_url_list = request.GET.getlist("return_url")
         if len(return_url_list) > 1:
             raise TypeError("More than one [return_url] query parameter was encountered")
 
         # LoginConfig takes precedence over the request query param for return URLs.
-        resolved_return_url = return_url or (return_url_list[0] if return_url_list else None)
-
-        if resolved_return_url and len(resolved_return_url) > self._return_url_char_max_len:
-            _logger.debug(f"Return URL exceeds {self._return_url_char_max_len} characters: {resolved_return_url}")
-            return None
-
-        return resolved_return_url
+        return return_url or (return_url_list[0] if return_url_list else None)
 
     def _create_login_state(
         self,
-        request: HttpRequest,
         redirect_uri: str,
         custom_state: Optional[dict[str, Any]],
         return_url: Optional[str] = None,
     ) -> LoginState:
-        """Create login state for OAuth flow"""
-        return_url_list = request.GET.getlist("return_url")
-        if len(return_url_list) > 1:
-            raise TypeError("More than one [return_url] query parameter was encountered")
-
-        # LoginConfig takes precedence over the request query param for return URLs.
-        resolved_return_url = return_url or (return_url_list[0] if return_url_list else None)
-
+        """Create login state for OAuth flow, using the already-resolved return URL"""
         return LoginState(
             state=self._generate_random_string(),
             code_verifier=self._generate_random_string(64),
             redirect_uri=redirect_uri,
-            return_url=resolved_return_url,
+            return_url=return_url,
             custom_state=custom_state,
         )
+
+    def _get_app_level_login_url(
+        self,
+        wristband_application_vanity_domain: str,
+        client_id: str,
+        custom_application_login_page_url: Optional[str],
+        return_url: Optional[str],
+    ) -> str:
+        """
+        Build the Application-Level Login (Tenant Discovery) Page URL. The return URL is passed in the state
+        parameter, which Wristband limits to 512 characters. A longer return URL is dropped. The raw value's length
+        is checked, since Wristband validates the decoded state value.
+        """
+        app_login_url = custom_application_login_page_url or f"https://{wristband_application_vanity_domain}/login"
+
+        state_param = ""
+        if return_url:
+            if len(return_url) > self._state_param_char_max_len:
+                _logger.debug(
+                    f"Return URL exceeds {self._state_param_char_max_len} characters and is dropped from the "
+                    "Tenant Discovery Page state parameter"
+                )
+            else:
+                state_param = f"&state={quote(return_url, safe='')}"
+
+        return f"{app_login_url}?client_id={client_id}{state_param}"
 
     def _generate_random_string(self, length: int = 32) -> str:
         """Generate random string"""
@@ -1262,9 +1342,9 @@ class WristbandAuth:
     def _decrypt_login_state(self, login_state_cookie: str) -> Optional[LoginState]:
         """Decrypt login state, returning None if the cookie can't be trusted"""
         try:
-            # The max age matches the login state cookie's Max-Age (1 hour), with some clock skew tolerance.
+            # Reject cookies older than the login state cookie's Max-Age (1 hour), even if the browser still sends them.
             login_state_dict = self._login_state_encryptor.decrypt(
-                login_state_cookie, ttl=self._login_state_cookie_max_age + self._login_state_clock_skew
+                login_state_cookie, ttl=self._login_state_cookie_max_age
             )
             return LoginState(**login_state_dict)
         except Exception:
@@ -1415,6 +1495,28 @@ class WristbandAuth:
 
         return None, None
 
+    def _create_callback_redirect_response(
+        self,
+        redirect_url: str,
+        login_state_cookie_name: Optional[str],
+        dangerously_disable_secure_cookies: bool,
+        domain: Optional[str] = None,
+    ) -> HttpResponse:
+        """
+        Creates the auth callback's redirect response and clears the login state cookie on it, if the
+        cookie exists.
+        """
+        response = redirect(redirect_url)
+        response["Cache-Control"] = "no-store"
+        response["Pragma"] = "no-cache"
+
+        if login_state_cookie_name:
+            self._clear_login_state_cookie(
+                response, login_state_cookie_name, dangerously_disable_secure_cookies, domain
+            )
+
+        return response
+
     def _clear_login_state_cookie(
         self,
         response: HttpResponse,
@@ -1422,7 +1524,7 @@ class WristbandAuth:
         dangerously_disable_secure_cookies: bool,
         domain: Optional[str] = None,
     ) -> None:
-        """Clear login state cookie"""
+        """Clear login state cookie, with the same attributes it was set with."""
         response.set_cookie(
             key=cookie_name,
             value="",
@@ -1431,6 +1533,7 @@ class WristbandAuth:
             domain=domain,
             secure=not dangerously_disable_secure_cookies,
             httponly=True,
+            samesite="Lax",
         )
 
     def _clear_oldest_login_state_cookie(
@@ -1458,15 +1561,7 @@ class WristbandAuth:
             for cookie_name in login_cookie_names:
                 parts = cookie_name.split(self._login_state_cookie_separator)
                 if len(parts) > 2 and parts[2] not in newest_timestamps:
-                    response.set_cookie(
-                        key=cookie_name,
-                        value="",
-                        max_age=0,
-                        path="/",
-                        domain=domain,
-                        secure=not dangerously_disable_secure_cookies,
-                        httponly=True,
-                    )
+                    self._clear_login_state_cookie(response, cookie_name, dangerously_disable_secure_cookies, domain)
 
     def _build_tenant_login_url(
         self,

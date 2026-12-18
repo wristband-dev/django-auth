@@ -9,7 +9,7 @@ It handles authentication and error processing.
 import base64
 from typing import Optional, Tuple
 
-import httpx
+import httpx2
 
 from .exceptions import InvalidGrantError, WristbandError
 from .models import (
@@ -23,7 +23,7 @@ from .retry import with_retry
 from .utils import map_userinfo_claims
 
 
-def _parse_error_body(response: httpx.Response) -> Tuple[Optional[str], Optional[str]]:
+def _parse_error_body(response: httpx2.Response) -> Tuple[Optional[str], Optional[str]]:
     """
     Safely extracts an OAuth-style error code and description from an error response body.
 
@@ -58,7 +58,7 @@ class WristbandApiClient:
     Attributes:
         base_url (str): The base URL for Wristband API endpoints.
         headers (dict[str, str]): Default headers including Authorization and Content-Type for API requests.
-        client (httpx.Client): The httpx client instance for making requests.
+        client (httpx2.Client): The httpx2 client instance for making requests.
     """
 
     def __init__(self, wristband_application_vanity_domain: str, client_id: str, client_secret: str) -> None:
@@ -98,8 +98,8 @@ class WristbandApiClient:
             "Content-Type": "application/x-www-form-urlencoded",
         }
 
-        # Initialize httpx client with default headers and timeout
-        self.client = httpx.Client(headers=self.headers, timeout=15.0)
+        # Initialize httpx2 client with default headers and timeout
+        self.client = httpx2.Client(headers=self.headers, timeout=15.0)
 
     def get_sdk_configuration(self) -> SdkConfiguration:
         """
@@ -112,10 +112,10 @@ class WristbandApiClient:
 
         Raises:
             WristbandError: If the request fails or returns an error response.
-            httpx.HTTPStatusError: For HTTP errors during the request.
+            httpx2.HTTPStatusError: For HTTP errors during the request.
         """
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.get(
                 f"{self.base_url}/clients/{self.client_id}/sdk-configuration",
                 headers={
@@ -181,7 +181,7 @@ class WristbandApiClient:
         if not code_verifier or not code_verifier.strip():
             raise ValueError("Code verifier is required")
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.post(
                 self.base_url + "/oauth2/token",
                 data={
@@ -199,7 +199,7 @@ class WristbandApiClient:
 
         try:
             response = with_retry(_do_request)
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             # Retries were exhausted on a persistent 5xx -- fall through to the same
             # error-body handling used for any other non-200 response.
             response = e.response
@@ -239,7 +239,7 @@ class WristbandApiClient:
                 Additional custom claims may be present based on your configuration.
 
         Raises:
-            httpx.HTTPStatusError: For any errors encountered during request.
+            httpx2.HTTPStatusError: For any errors encountered during request.
 
         Note:
             The exact claims returned depend on:
@@ -252,7 +252,7 @@ class WristbandApiClient:
             OpenID Connect UserInfo: https://openid.net/specs/openid-connect-core-1_0.html#UserInfo
         """
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.get(
                 self.base_url + "/oauth2/userinfo",
                 headers={"Authorization": f"Bearer {access_token}"},
@@ -299,13 +299,13 @@ class WristbandApiClient:
                 - Refresh token has been revoked by the user
                 - Refresh token has exceeded its maximum lifetime
                 - Refresh token was issued to a different client
-            httpx.HTTPStatusError: For all other errors during request.
+            httpx2.HTTPStatusError: For all other errors during request.
 
         See Also:
             RFC 6749 Section 6: https://tools.ietf.org/html/rfc6749#section-6
         """
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.post(
                 self.base_url + "/oauth2/token",
                 data={"grant_type": "refresh_token", "refresh_token": refresh_token},
@@ -318,7 +318,7 @@ class WristbandApiClient:
 
         try:
             response = with_retry(_do_request)
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             # Retries were exhausted on a persistent 5xx -- fall through to the same
             # error-body handling used for any other non-200 response.
             response = e.response
@@ -355,13 +355,13 @@ class WristbandApiClient:
                 invalidated and should be removed from storage.
 
         Raises:
-            httpx.HTTPStatusError: For any errors encountered during request.
+            httpx2.HTTPStatusError: For any errors encountered during request.
 
         See Also:
             RFC 7009: https://tools.ietf.org/html/rfc7009
         """
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.post(
                 self.base_url + "/oauth2/revoke",
                 data={"token": refresh_token},
@@ -388,12 +388,12 @@ class WristbandApiClient:
 
         Raises:
             ValueError: If tenant_custom_domain is None, empty, or whitespace-only.
-            httpx.HTTPStatusError: For any errors encountered during the request.
+            httpx2.HTTPStatusError: For any errors encountered during the request.
         """
         if not tenant_custom_domain or not tenant_custom_domain.strip():
             raise ValueError("Tenant custom domain is required")
 
-        def _do_request() -> httpx.Response:
+        def _do_request() -> httpx2.Response:
             response = self.client.post(
                 self.base_url + "/custom-domains/validate",
                 headers={

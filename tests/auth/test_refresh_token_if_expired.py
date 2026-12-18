@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from wristband.django_auth.auth import WristbandAuth
@@ -49,17 +49,32 @@ class TestWristbandAuthRefreshTokenIfExpired:
 
     def test_refresh_token_if_expired_invalid_expires_at_none(self) -> None:
         """Test raises TypeError when expires_at is None."""
-        with pytest.raises(TypeError, match="The expiresAt field must be an integer greater than 0"):
+        with pytest.raises(TypeError, match="The expiresAt field must be an integer greater than or equal to 0"):
             self.wristband_auth.refresh_token_if_expired("valid_refresh_token", None)
 
-    def test_refresh_token_if_expired_invalid_expires_at_zero(self) -> None:
-        """Test raises TypeError when expires_at is 0."""
-        with pytest.raises(TypeError, match="The expiresAt field must be an integer greater than 0"):
-            self.wristband_auth.refresh_token_if_expired("valid_refresh_token", 0)
+    def test_refresh_token_if_expired_expires_at_zero_refreshes(self) -> None:
+        """Test expires_at of 0 is a valid expiration in the past, so the token is refreshed."""
+        mock_token_response = WristbandTokenResponse(
+            access_token="new_access_token",
+            id_token="new_id_token",
+            expires_in=3600,
+            refresh_token="new_refresh_token",
+            token_type="Bearer",
+            scope="openid offline_access email",
+        )
+
+        with patch.object(
+            self.wristband_auth._wristband_api, "refresh_token", return_value=mock_token_response
+        ) as mock_refresh:
+            result = self.wristband_auth.refresh_token_if_expired("valid_refresh_token", 0)
+
+        mock_refresh.assert_called_once_with("valid_refresh_token")
+        assert result is not None
+        assert result.access_token == "new_access_token"
 
     def test_refresh_token_if_expired_invalid_expires_at_negative(self) -> None:
         """Test raises TypeError when expires_at is negative."""
-        with pytest.raises(TypeError, match="The expiresAt field must be an integer greater than 0"):
+        with pytest.raises(TypeError, match="The expiresAt field must be an integer greater than or equal to 0"):
             self.wristband_auth.refresh_token_if_expired("valid_refresh_token", -1)
 
     def test_refresh_token_if_expired_token_still_valid_returns_none(self) -> None:
@@ -139,15 +154,18 @@ class TestWristbandAuthRefreshTokenIfExpired:
         assert result.expires_at == int((1640995200.0 + 3540) * 1000)
 
     def test_refresh_token_if_expired_invalid_grant_error_no_retry(self) -> None:
-        """Test InvalidGrantError is raised immediately without retry."""
+        """Test an invalid_grant error becomes invalid_refresh_token, without retry."""
         refresh_token = "invalid_refresh_token"
         expires_at = int((datetime.now() - timedelta(hours=1)).timestamp() * 1000)
 
         with patch.object(self.wristband_auth._wristband_api, "refresh_token") as mock_refresh:
             mock_refresh.side_effect = InvalidGrantError("Invalid grant")
 
-            with pytest.raises(InvalidGrantError, match="Invalid grant"):
+            with pytest.raises(WristbandError) as exc_info:
                 self.wristband_auth.refresh_token_if_expired(refresh_token, expires_at)
+
+            assert exc_info.value.error == "invalid_refresh_token"
+            assert exc_info.value.error_description == "Invalid grant"
 
             # Should only be called once (no retries)
             assert mock_refresh.call_count == 1
@@ -162,7 +180,7 @@ class TestWristbandAuthRefreshTokenIfExpired:
         mock_response.status_code = 400
         mock_response.json.return_value = {"error_description": "Bad Request"}
 
-        mock_http_error = httpx.HTTPStatusError("400 Bad Request", request=Mock(), response=mock_response)
+        mock_http_error = httpx2.HTTPStatusError("400 Bad Request", request=Mock(), response=mock_response)
         mock_http_error.response = mock_response
 
         with patch.object(self.wristband_auth._wristband_api, "refresh_token") as mock_refresh:
@@ -188,7 +206,7 @@ class TestWristbandAuthRefreshTokenIfExpired:
         mock_response.status_code = 401
         mock_response.json.side_effect = Exception("Invalid JSON")
 
-        mock_http_error = httpx.HTTPStatusError("401 Unauthorized", request=Mock(), response=mock_response)
+        mock_http_error = httpx2.HTTPStatusError("401 Unauthorized", request=Mock(), response=mock_response)
         mock_http_error.response = mock_response
 
         with patch.object(self.wristband_auth._wristband_api, "refresh_token") as mock_refresh:
@@ -210,7 +228,7 @@ class TestWristbandAuthRefreshTokenIfExpired:
         mock_response = Mock()
         mock_response.status_code = 500
 
-        mock_http_error = httpx.HTTPStatusError("500 Internal Server Error", request=Mock(), response=mock_response)
+        mock_http_error = httpx2.HTTPStatusError("500 Internal Server Error", request=Mock(), response=mock_response)
         mock_http_error.response = mock_response
 
         with patch.object(self.wristband_auth._wristband_api, "refresh_token") as mock_refresh:
@@ -231,7 +249,7 @@ class TestWristbandAuthRefreshTokenIfExpired:
         refresh_token = "valid_refresh_token"
         expires_at = int((datetime.now() - timedelta(hours=1)).timestamp() * 1000)
 
-        mock_http_error = httpx.RequestError("Network error")
+        mock_http_error = httpx2.RequestError("Network error")
 
         with patch.object(self.wristband_auth._wristband_api, "refresh_token") as mock_refresh:
             mock_refresh.side_effect = mock_http_error

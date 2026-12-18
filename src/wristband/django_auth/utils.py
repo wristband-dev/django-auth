@@ -8,11 +8,48 @@ TENANT_NAME_PLACEHOLDER = "{tenant_name}"
 TENANT_PLACEHOLDER_PATTERN = re.compile(r"\{tenant_name\}")
 LEADING_TENANT_PLACEHOLDER_PATTERN = re.compile(r"^https?://\{tenant_name\}\.")
 TENANT_PLACEHOLDER_MSG = '"{tenant_name}" placeholder'
+DEFAULT_LOGIN_ENDPOINT = "/api/auth/login"
 
 # Browsers strip leading/trailing C0 control characters and spaces from URLs, and remove ASCII tabs and newlines
 # anywhere in them. They also treat backslashes as forward slashes for http(s) URLs.
 _URL_LEADING_TRAILING_STRIP = "".join(chr(c) for c in range(0x21))
 _URL_TAB_OR_NEWLINE_PATTERN = re.compile(r"[\t\n\r]")
+
+# A single DNS label: letters, digits, and hyphens, 1-63 characters, not starting or ending with a hyphen.
+# A-Z and a-z are listed instead of using re.IGNORECASE, which lets some non-ASCII letters (e.g. the Kelvin sign)
+# match [a-z]. Both patterns are tested with fullmatch(), since "$" also matches before a trailing newline.
+_DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_TENANT_NAME_PATTERN = re.compile(_DNS_LABEL)
+_DOMAIN_NAME_PATTERN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
+
+
+def to_safe_tenant_name(value: Optional[str]) -> str:
+    """
+    Returns the tenant name when it's a single DNS label, otherwise an empty string. A tenant name is used to build
+    the host of Wristband URLs (e.g. https://{tenant_name}-{vanity_domain}), so anything else (e.g. "evil.com#")
+    could send the user to a different site.
+
+    Args:
+        value: The tenant name to check.
+
+    Returns:
+        The tenant name, or an empty string if it isn't a valid DNS label.
+    """
+    return value if value and _TENANT_NAME_PATTERN.fullmatch(value) else ""
+
+
+def to_safe_domain_name(value: Optional[str]) -> str:
+    """
+    Returns the domain name when it's made up of two or more valid DNS labels, otherwise an empty string. Values with
+    a port, path, query, fragment, or user info are rejected.
+
+    Args:
+        value: The domain name to check.
+
+    Returns:
+        The domain name, or an empty string if it isn't a valid domain name.
+    """
+    return value if value and _DOMAIN_NAME_PATTERN.fullmatch(value) else ""
 
 
 def map_userinfo_claims(raw: RawUserInfo) -> UserInfo:
@@ -67,6 +104,35 @@ def derive_fallback_login_url(login_url: Optional[str]) -> str:
     if not login_url or not TENANT_PLACEHOLDER_PATTERN.search(login_url):
         return ""
     return login_url.replace(f"{TENANT_NAME_PLACEHOLDER}.", "", 1)
+
+
+def extract_login_path(login_url: str) -> str:
+    """
+    Extracts the path from the application's login URL, for redirecting unauthenticated requests to the Login
+    Endpoint on the same host the request came in on (e.g. a tenant subdomain). Any {tenant_name} placeholder is
+    removed first, so it never ends up in the redirect.
+
+    Args:
+        login_url: The application's login URL.
+
+    Returns:
+        The login URL's path (e.g. /auth/login), or the default Login Endpoint path when the URL can't be parsed.
+
+    Raises:
+        TypeError: If the login URL is empty.
+    """
+    if not login_url or not login_url.strip():
+        raise TypeError("Must provide a valid login URL")
+
+    try:
+        parsed_url = urlsplit(login_url.replace(f"{TENANT_NAME_PLACEHOLDER}.", ""))
+    except ValueError:
+        # Fall back to the default Login Endpoint path in the event a parse error occurs.
+        return DEFAULT_LOGIN_ENDPOINT
+
+    if not parsed_url.scheme or not parsed_url.netloc:
+        return DEFAULT_LOGIN_ENDPOINT
+    return parsed_url.path or "/"
 
 
 def derive_tenant_root_domain(login_url: Optional[str]) -> str:

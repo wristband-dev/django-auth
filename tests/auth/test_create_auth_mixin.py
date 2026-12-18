@@ -75,6 +75,8 @@ def mock_request():
     request.session["user_id"] = "user_123"
     request.session.save()
 
+    # The session cookie the browser sends for this session
+    request.COOKIES[settings.SESSION_COOKIE_NAME] = request.session.session_key
     return request
 
 
@@ -204,7 +206,7 @@ class TestCreateAuthMixinSessionAuth:
 
         assert isinstance(response, HttpResponseRedirect)
         assert response.status_code == 302
-        assert response.url == "https://app.wristband.dev/login"
+        assert response.url == "http://testserver/login?return_url=http%3A%2F%2Ftestserver%2F"
 
     def test_mixin_refreshes_expired_token(self, wristband_auth, mock_request):
         """Test mixin refreshes expired access token."""
@@ -389,8 +391,8 @@ class TestCreateAuthMixinJWTAuth:
 class TestCreateAuthMixinMultipleStrategies:
     """Test mixin with multiple authentication strategies."""
 
-    def test_mixin_tries_session_then_jwt(self, wristband_auth, mock_request):
-        """Test mixin tries session auth first, then JWT."""
+    def test_mixin_rejects_failed_session_without_trying_jwt(self, wristband_auth, mock_request):
+        """A session cookie that fails rejects the request, even with a valid JWT for a later strategy."""
         mock_request.session["is_authenticated"] = False
         mock_request.session.save()
         mock_request.META["HTTP_AUTHORIZATION"] = "Bearer valid_jwt"
@@ -415,7 +417,9 @@ class TestCreateAuthMixinMultipleStrategies:
             view = TestView.as_view()
             response = view(mock_request)
 
-            assert response.status_code == 200
+            # The mixin redirects to login by default when unauthenticated
+            assert response.status_code == 302
+            mock_validator.validate.assert_not_called()
 
     def test_mixin_succeeds_on_first_strategy(self, wristband_auth, mock_request):
         """Test mixin succeeds on first valid strategy."""
